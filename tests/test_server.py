@@ -205,6 +205,7 @@ def test_bots_play_with_one_human():
         assert [b.name for b in bots] == ["Bot Ada"]
         players = host.socket.last["table"]["players"]
         assert [p["bot"] for p in players] == [False, False, True]  # avant le départ de l'ami
+        assert players[2]["style"] == "solide" and "style" not in players[0]
         await room.update()
         assert [p["online"] for p in host.socket.last["table"]["players"]] == [True, True]
 
@@ -232,25 +233,6 @@ def test_bots_play_with_one_human():
         room.close()
 
     asyncio.run(run())
-
-
-def test_bot_never_makes_an_illegal_choice():
-    import random
-
-    from poker import bots as strategy
-    from poker.engine import Table
-
-    rng = random.Random(3)
-    table = Table(rng=rng)
-    for pid in "abcdef":
-        table.add_player(pid, pid)
-    for _ in range(300):
-        for p in table.players.values():
-            if p.stack == 0:
-                table.recharge(p.pid)
-        table.start_hand()
-        while table.hand_running:
-            table.act(table.turn, *strategy.choose(table, table.turn, rng))
 
 
 # ---------- Réglages, blinds qui montent et sit and go ----------

@@ -398,7 +398,8 @@ function showLobby() {
       h("h2", {}, `${plural(state.table.players.length, "joueur")}${sng ? " sur 9" : ""}`),
       h("ul", { class: "list" }, state.table.players.map((p) =>
         h("li", {},
-          h("span", { class: "who" }, avatar(p), h("span", {}, p.name + (p.pid === state.me ? " (toi)" : ""))),
+          h("span", { class: "who" }, avatar(p), h("span", {}, p.name + (p.pid === state.me ? " (toi)" : ""),
+            p.bot && p.style && h("span", { class: "small muted" }, ` · ${p.style}`))),
           isHost && p.bot
             ? h("button", { class: "plain danger small", "aria-label": `Retirer ${p.name}`, onclick: () => send({ type: "remove_bot", pid: p.pid }) }, "Retirer")
             : h("span", { class: "small muted" }, status(p))))),

@@ -91,44 +91,54 @@ def share(hands) -> float:
 # ---------- Équité ----------
 
 DECK = [Card(rank, suit).code for rank in range(2, 15) for suit in "cdhs"]
+CARDS = {code: Card.from_code(code) for code in DECK}
 
 
-def _cards_of(hand: str, dead: set) -> list[tuple[str, str]]:
-    """Toutes les façons de tenir cette main sans utiliser une carte déjà vue."""
-    high, low = hand[0], hand[1]
-    pairs = []
+def _all_combos(hand: str) -> list[tuple[str, str]]:
+    """Toutes les façons de tenir cette main : 6 pour une paire, 4 assortie, 12 sinon."""
+    high, low, kind = hand[0], hand[1], hand[2:]
+    found = []
     for s1 in "cdhs":
         for s2 in "cdhs":
-            if hand[2:] == "s" and s1 != s2 or hand[2:] == "o" and s1 == s2:
+            if kind == "s" and s1 != s2 or kind == "o" and s1 == s2 or not kind and s1 >= s2:
                 continue
-            if len(hand) == 2 and s1 >= s2:
-                continue
-            a, b = high + s1, low + s2
-            if a not in dead and b not in dead:
-                pairs.append((a, b))
-    return pairs
+            found.append((high + s1, low + s2))
+    return found
 
 
-def equity_vs_range(hero, hands, board=(), samples=1500, rng=None) -> float:
-    """Les chances de gagner (de 0 à 1) contre une main tirée dans la fourchette.
+COMBOS = {hand: _all_combos(hand) for hand in RANKING}
 
-    Calcul par tirages au hasard : une estimation, précise à 1 ou 2 % près.
+
+def equity_vs_range(hero, hands, board=(), samples=1500, rng=None, opponents=1) -> float:
+    """Les chances de gagner (de 0 à 1) contre des mains tirées dans la fourchette.
+
+    Calcul par tirages au hasard : une estimation, à quelques % près. Avec
+    plusieurs adversaires, chacun reçoit une main de la fourchette.
     """
     rng = rng or random.Random()
     dead = set(hero) | set(board)
-    choices = [pair for hand in hands for pair in _cards_of(hand, dead)]
+    choices = [pair for hand in hands for pair in COMBOS[hand] if pair[0] not in dead and pair[1] not in dead]
     if not choices:
         return 0.5
-    hero_cards = [Card.from_code(code) for code in hero]
-    board_cards = [Card.from_code(code) for code in board]
+    hero_cards = [CARDS[code] for code in hero]
+    board_cards = [CARDS[code] for code in board]
+    rest = [code for code in DECK if code not in dead]
     missing = 5 - len(board_cards)
     won = 0.0
     for _ in range(samples):
-        villain = rng.choice(choices)
-        rest = [code for code in DECK if code not in dead and code not in villain]
-        runout = board_cards + [Card.from_code(code) for code in rng.sample(rest, missing)]
-        villain_cards = [Card.from_code(code) for code in villain]
-        mine, theirs = best_hand(hero_cards + runout), best_hand(villain_cards + runout)
+        used, villains = set(), []
+        for _ in range(opponents):
+            pair = rng.choice(choices)
+            for _ in range(8):  # deux adversaires ne tiennent pas la même carte
+                if pair[0] not in used and pair[1] not in used:
+                    break
+                pair = rng.choice(choices)
+            used.update(pair)
+            villains.append(pair)
+        drawn = rng.sample(rest, missing + 2 * opponents)
+        runout = board_cards + [CARDS[code] for code in drawn if code not in used][:missing]
+        mine = best_hand(hero_cards + runout)
+        theirs = max(best_hand([CARDS[a], CARDS[b]] + runout) for a, b in villains)
         won += 1.0 if mine > theirs else 0.5 if mine == theirs else 0.0
     return won / samples
 

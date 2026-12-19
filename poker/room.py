@@ -622,7 +622,8 @@ class Room:
             if member and member.bot:
                 try:
                     table.act(table.turn, *bots.choose(table, table.turn))
-                except PokerError:  # ne doit pas arriver : la table ne doit jamais bloquer
+                except Exception:  # ne doit pas arriver : la table ne doit jamais bloquer
+                    logging.exception("Un bot de la table %s n'a pas su jouer", self.code)
                     legal = table.legal_actions(table.turn)
                     table.act(table.turn, "check" if legal["check"] else "fold")
                 await self.update()
@@ -711,6 +712,8 @@ class Room:
             other = self.members.get(player["pid"])
             player["online"] = bool(other and (other.socket or other.bot))
             player["bot"] = bool(other and other.bot)
+            if player["bot"]:
+                player["style"] = bots.style_label(player["name"])
             player["away"] = bool(other and other.away)
             place = self.places.get(player["pid"])
             player["place"] = place["place"] if place and self.state == "playing" else None

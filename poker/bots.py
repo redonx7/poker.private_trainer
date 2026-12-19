@@ -1,61 +1,240 @@
-"""Les bots de la table : une stratégie simple, sans réseau.
+"""Les bots de la table : des joueurs crédibles, chacun avec son style.
 
-Un bot regarde seulement ses cartes, le tableau et le prix à payer, comme
-un joueur humain. Il ne voit jamais les cartes des autres.
+Un bot regarde seulement ses cartes, le tableau et les mises, comme un joueur
+humain. Il ne voit jamais les cartes des autres : il estime ses chances contre
+les mains que les autres pourraient avoir, d'après leurs mises.
+
+Il ouvre selon sa place, pousse à tapis quand il lui reste peu de jetons,
+suit un tapis quand la cote le permet, mise ses bonnes mains et bluffe un peu.
 """
 
 import random
 
-from .cards import best_hand
 from .engine import Table
+from .preflop import PERCENTILE, equity_vs_range, top
+from .review import (
+    MONSTERS,
+    OPEN_RANGES,
+    PREMIUM,
+    PUSH_PERCENT,
+    SHORT_STACK,
+    SHOVE_RANGES,
+    STRONG,
+    VERY_SHORT,
+    outs,
+    spots,
+)
 
 BOT_NAMES = [
     "Bot Ada", "Bot Max", "Bot Zoé", "Bot Léo", "Bot Inès",
     "Bot Tom", "Bot Lou", "Bot Sam", "Bot Nina",
 ]
 
+# Le style de chaque bot. loose : largeur des mains jouées ; aggression : goût
+# pour miser plutôt que suivre ; bluff : fréquence des bluffs ; call : marge
+# demandée pour suivre (négative = suit plus volontiers).
+STYLES = {
+    "solide": {"loose": 1.0, "aggression": 0.7, "bluff": 0.08, "call": 0.0},
+    "prudent": {"loose": 0.75, "aggression": 0.5, "bluff": 0.03, "call": 0.05},
+    "joueur": {"loose": 1.35, "aggression": 0.85, "bluff": 0.16, "call": -0.03},
+    "curieux": {"loose": 1.25, "aggression": 0.3, "bluff": 0.04, "call": -0.08},
+}
+BOT_STYLES = {
+    "Bot Ada": "solide", "Bot Max": "joueur", "Bot Zoé": "prudent", "Bot Léo": "curieux",
+    "Bot Inès": "solide", "Bot Tom": "joueur", "Bot Lou": "curieux", "Bot Sam": "prudent",
+    "Bot Nina": "solide",
+}
+STYLE_NAMES = {"solide": "solide", "prudent": "prudent", "joueur": "agressif", "curieux": "curieux"}
+TIGHTER = {"MP": "EP", "HJ": "MP", "CO": "HJ", "BTN": "CO", "SB": "CO", "HU": "BTN"}
+LOOSER = {"EP": "MP", "MP": "HJ", "HJ": "CO", "CO": "BTN", "BTN": "HU", "SB": "BTN"}
+SAMPLES = 150  # tirages pour estimer ses chances après le flop
+ALL_IN_SAMPLES = 300  # tirages face à un tapis avant le flop
+SHOVE_PERCENT = SHOVE_RANGES  # les mains qu'on prête à un tapis, selon sa taille en BB
+RAISE_PERCENT = 20  # les mains qu'on prête à une relance qu'on ne peut payer qu'à tapis
+ISOLATE_PERCENT = 12  # grosse blind : relance derrière des joueurs entrés pour pas cher
+RESHOVE_PERCENT = 8  # petit tapis : renvoyer tapis sur une relance
+DEFEND_HEADS_UP = 55  # grosse blind seule face à une relance
+DEFEND_MULTIWAY = 30
+DEFEND_OTHERS = 16  # payer une relance depuis une autre place
+RESPECT = {"flop": 0.03, "turn": 0.06, "river": 0.09}  # face à une mise, après le flop
+LIMP_FACTOR = 0.5  # entrer en suivant plutôt qu'en relançant : (1 - agressivité) × ce facteur
 
-def strength(cards, board) -> float:
-    """Une estimation de 0 (très faible) à 1 (presque imbattable)."""
-    high, low = sorted((card.rank for card in cards), reverse=True)
-    if not board:
-        if high == low:  # paire servie
-            return 0.5 + high / 28
-        value = (high + low) / 30
-        if cards[0].suit == cards[1].suit:
-            value += 0.05
-        if high - low == 1:
-            value += 0.04
-        return min(value, 0.75)
-    category, ranks = best_hand(cards + board)
-    if category == 0:
-        return 0.1 + high / 100
-    if category == 1:
-        pair = ranks[0]
-        top = max(card.rank for card in board)
-        # Une paire avec une de ses cartes vaut plus qu'une paire du tableau.
-        mine = pair in (high, low)
-        return 0.3 + (0.2 if mine and pair >= top else 0.08 if mine else 0)
-    return min(0.55 + category * 0.07, 1)
+
+def style_of(name: str) -> dict:
+    return STYLES[BOT_STYLES.get(name, "solide")]
+
+
+def style_label(name: str) -> str:
+    """Le style du bot, en un mot, pour la salle d'attente."""
+    return STYLE_NAMES[BOT_STYLES.get(name, "solide")]
+
+
+def _spot(table: Table, pid: str):
+    """La situation du bot, vue par lui seul : la même lecture que la review."""
+    record = dict(table.records[-1])
+    record["board"] = [card.code for card in table.board]
+    record["actions"] = [*record["actions"], {"street": table.phase, "player": pid, "action": "check", "amount": 0}]
+    *_, spot = spots(record, pid)
+    return spot
+
+
+def _raise_to(table: Table, legal: dict, target: float) -> tuple[str, int]:
+    """Une mise ou une relance arrondie à la petite blind, dans les limites permises."""
+    limits = legal["raise"]
+    unit = table.small_blind or 1
+    amount = int(round(target / unit) * unit)
+    amount = max(limits["min"], min(limits["max"], amount))
+    if amount >= 0.85 * limits["max"]:
+        amount = limits["max"]  # si près du tapis, autant y aller
+    return "raise", amount
+
+
+def _all_in(legal: dict) -> tuple[str, int]:
+    return "raise", legal["raise"]["max"]
+
+
+def _passive(legal: dict) -> tuple[str, int]:
+    """Checker si c'est gratuit, sinon se coucher."""
+    return ("check", 0) if legal["check"] else ("fold", 0)
+
+
+def _opens(hand: str, position: str, style: dict) -> bool:
+    if style["loose"] > 1.1:
+        position = LOOSER.get(position, position)
+    elif style["loose"] < 0.9:
+        position = TIGHTER.get(position, position)
+    return hand in OPEN_RANGES.get(position, OPEN_RANGES["BTN"])
+
+
+def _shove_percent(shover_bb: float) -> int:
+    return next(percent for limit, percent in SHOVE_PERCENT if shover_bb <= limit)
+
+
+def _preflop(table, spot, legal, style, rng):
+    hand, position, big = spot.hand_class, spot.position, spot.big
+    to_call = legal["call"]
+    can_raise = "raise" in legal
+    rank = PERCENTILE[hand]
+
+    # Payer finirait les mises (tapis adverse, ou le sien) : il suit si ses
+    # chances dépassent le prix à payer.
+    if spot.no_more_betting and to_call:
+        percent = _shove_percent(spot.shover_bb) if spot.shover_bb is not None else RAISE_PERCENT
+        equity = equity_vs_range(spot.cards, top(percent), samples=ALL_IN_SAMPLES, rng=rng)
+        needed = to_call / (spot.pot + to_call)
+        return ("call", 0) if equity >= needed + style["call"] else ("fold", 0)
+
+    # Petit tapis et personne n'a relancé : tapis ou couche.
+    if spot.depth <= SHORT_STACK and spot.raises == 0:
+        percent = PUSH_PERCENT.get(position, PUSH_PERCENT["BTN"]) * style["loose"]
+        if spot.depth <= VERY_SHORT:
+            percent *= 1.5
+        if position == "BB":
+            percent *= 0.6  # des joueurs sont déjà entrés : il faut plus fort
+        if can_raise and rank <= percent:
+            return _all_in(legal)
+        return _passive(legal)
+
+    if spot.raises == 0:
+        if position == "BB":
+            # Des joueurs sont entrés pour pas cher : il relance ses bonnes mains, sinon il checke.
+            if can_raise and rank <= ISOLATE_PERCENT * style["loose"]:
+                return _raise_to(table, legal, big * (3.5 + spot.limpers))
+            return "check", 0
+        if _opens(hand, position, style):
+            # Les joueurs passifs entrent parfois en suivant, jamais avec une grosse main.
+            limp = hand not in STRONG and rng.random() < (1 - style["aggression"]) * LIMP_FACTOR
+            if can_raise and not limp:
+                return _raise_to(table, legal, big * (3 if position == "SB" else 2.5 + spot.limpers))
+            return ("check", 0) if legal["check"] else ("call", 0)
+        if legal["check"]:
+            return "check", 0
+        # Compléter la petite blind, ou suivre derrière des joueurs entrés pour pas cher.
+        if position == "SB" and not spot.limpers and rank <= 55 * style["loose"] and rng.random() > style["aggression"]:
+            return "call", 0
+        if spot.limpers and rank <= 22 * style["loose"]:
+            return "call", 0
+        return "fold", 0
+
+    cost = to_call / big
+    facing = spot.to_call + spot.bet  # la mise à suivre
+    if spot.raises == 1:
+        if hand in PREMIUM or (hand in STRONG and rng.random() < style["aggression"] * 0.4):
+            if can_raise:
+                return _all_in(legal) if spot.depth <= 25 else _raise_to(table, legal, 3 * facing)
+            return "call", 0
+        if can_raise and spot.depth <= SHORT_STACK + 3 and rank <= RESHOVE_PERCENT * style["loose"]:
+            return _all_in(legal)  # peu de jetons : on renvoie tapis plutôt que de payer
+        if hand in STRONG and cost <= spot.depth * 0.3:
+            return "call", 0
+        if position == "BB":
+            defend = DEFEND_HEADS_UP if spot.opponents == 1 else DEFEND_MULTIWAY
+        else:
+            defend = DEFEND_OTHERS
+        if cost <= 4 and rank <= defend * style["loose"] and to_call <= 0.25 * spot.stack:
+            return "call", 0
+        late = position in ("CO", "BTN", "SB", "BB")
+        if can_raise and late and rank <= 45 and rng.random() < style["bluff"] * 0.5:
+            return _raise_to(table, legal, 3 * facing)  # une relance de bluff, de temps en temps
+        return _passive(legal)
+
+    # Deux relances ou plus : seules les très grosses mains continuent.
+    if hand in MONSTERS:
+        if can_raise and (spot.depth <= 40 or rng.random() < 0.5):
+            return _all_in(legal) if spot.depth <= 40 else _raise_to(table, legal, 2.3 * facing)
+        return "call", 0
+    if hand in PREMIUM and to_call <= 0.35 * (spot.stack + spot.bet):
+        return "call", 0
+    return _passive(legal)
+
+
+def _postflop(table, spot, legal, style, rng):
+    can_raise = "raise" in legal
+    to_call = legal["call"]
+    raised = any(a["street"] == "preflop" and a["action"] in ("bet", "raise") for a in table.records[-1]["actions"])
+    hands = top(30 if raised else 55)  # les mains que les autres ont pu garder
+    equity = equity_vs_range(spot.cards, hands, spot.board, samples=SAMPLES, rng=rng, opponents=min(spot.opponents, 3))
+    pot = spot.pot
+
+    if to_call == 0:
+        if can_raise and equity >= 0.62 and rng.random() < 0.5 + style["aggression"] / 2:
+            return _raise_to(table, legal, pot * rng.choice((0.5, 0.66, 0.75)))
+        draw = spot.street != "river" and outs(spot.cards, spot.board) >= 8
+        if can_raise and draw and rng.random() < style["aggression"] * 0.5:
+            return _raise_to(table, legal, pot * 0.55)  # semi-bluff avec un gros tirage
+        if can_raise and equity < 0.3 and spot.opponents == 1 and rng.random() < style["bluff"]:
+            return _raise_to(table, legal, pot * 0.5)
+        return "check", 0
+
+    # Une mise annonce souvent une main : il en demande un peu plus pour suivre.
+    needed = to_call / (pot + to_call) + RESPECT[spot.street]
+    if can_raise and equity >= 0.8 and rng.random() < style["aggression"]:
+        return _raise_to(table, legal, 3 * (spot.to_call + spot.bet))
+    # Avec des jetons encore à gagner ensuite, un tirage peut se payer un peu cher.
+    implied = 0.05 if not spot.no_more_betting and spot.street != "river" else 0
+    if equity + implied >= needed + style["call"]:
+        return "call", 0
+    if can_raise and spot.opponents == 1 and spot.street != "river" and rng.random() < style["bluff"] * 0.3:
+        return _raise_to(table, legal, 3 * (spot.to_call + spot.bet))
+    return "fold", 0
 
 
 def choose(table: Table, pid: str, rng=random) -> tuple[str, int]:
-    """L'action du bot : ("fold" | "check" | "call" | "raise", montant)."""
+    """L'action du bot : ("fold" | "check" | "call" | "raise", montant total de la mise)."""
     legal = table.legal_actions(pid)
-    player = table.players[pid]
-    power = strength(player.cards, table.board) + rng.uniform(-0.08, 0.08)
-    to_call = legal["call"]
-    price = to_call / (table.pot + to_call) if to_call else 0
-
-    limits = legal.get("raise")
-    wants_raise = power > 0.68 or (power < 0.2 and rng.random() < 0.06)  # un bluff de temps en temps
-    if limits and wants_raise and rng.random() < 0.7:
-        # Une mise entre la moitié du pot et le pot, arrondie à la grosse blind.
-        target = table.current_bet + (table.pot + to_call) * rng.uniform(0.5, 1)
-        target = round(target / table.big_blind) * table.big_blind
-        return "raise", max(limits["min"], min(limits["max"], int(target)))
-    if legal["check"]:
-        return "check", 0
-    if power > price + 0.12 or to_call <= table.big_blind and power > 0.25:
-        return "call", 0
-    return "fold", 0
+    spot = _spot(table, pid)
+    style = style_of(table.players[pid].name)
+    if table.phase == "preflop":
+        kind, amount = _preflop(table, spot, legal, style, rng)
+    else:
+        kind, amount = _postflop(table, spot, legal, style, rng)
+    # Garde-fous : le choix doit toujours être permis.
+    if kind == "raise" and "raise" not in legal:
+        kind = "call" if legal["call"] else "check"
+    if kind == "call" and not legal["call"]:
+        kind = "check"
+    if kind == "check" and not legal["check"]:
+        kind = "fold"
+    if kind == "fold" and legal["check"]:
+        kind = "check"  # ne jamais jeter une main quand le check est gratuit
+    return kind, amount if kind == "raise" else 0
