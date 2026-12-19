@@ -6,7 +6,7 @@ Déroulement d'une main : start_hand(), puis act() jusqu'à la phase "showdown".
 
 from dataclasses import dataclass, field
 
-from .cards import Deck, best_hand, hand_name
+from .cards import Deck, best_five, best_hand, describe
 
 MAX_PLAYERS = 9
 STREETS = ["preflop", "flop", "turn", "river"]
@@ -26,13 +26,15 @@ class Player:
     stack: int
     cards: list = field(default_factory=list)
     bet: int = 0  # mise pendant le tour de mise actuel
-    total: int = 0  # mise pendant toute la main
+    total: int = 0  # mise pendant toute la main, sans l'ante
+    dead: int = 0  # ante payée pendant la main : elle va au pot, sans compter comme mise
     in_hand: bool = False
     folded: bool = False
     acted: bool = False  # a parlé depuis la dernière relance complète
     left: bool = False  # a quitté la table, sera retiré après la main
     last: str = ""  # dernière action, pour l'affichage
     # Statistiques de la soirée
+    received: int = 0  # jetons reçus : le tapis de départ et les recharges
     recharges: int = 0
     wins: int = 0
     knockouts: int = 0
@@ -47,10 +49,11 @@ class Player:
 
 
 class Table:
-    def __init__(self, start_stack=1000, small_blind=10, big_blind=20, rng=None):
+    def __init__(self, start_stack=1000, small_blind=10, big_blind=20, rng=None, ante=0):
         self.start_stack = start_stack
         self.small_blind = small_blind
         self.big_blind = big_blind
+        self.ante = ante  # ante de grosse blind : la grosse blind la paie pour tous
         self.rng = rng
         self.players: dict[str, Player] = {}
         self.phase = "waiting"
@@ -66,6 +69,7 @@ class Table:
         self.records = []  # toutes les mains jouées, pour la future review
         self.biggest_pot = None
         self.biggest_all_in = None
+        self.departed = []  # bilan des joueurs partis, pour le résumé
 
     # ---------- Joueurs ----------
 
@@ -74,7 +78,7 @@ class Table:
         free = [seat for seat in range(MAX_PLAYERS) if seat not in taken]
         if not free:
             raise PokerError("La table est complète.")
-        player = Player(pid, name, free[0], self.start_stack)
+        player = Player(pid, name, free[0], self.start_stack, received=self.start_stack)
         self.players[pid] = player
         return player
 
@@ -88,14 +92,24 @@ class Table:
                 self._record(player, "leave", 0)
                 self._progress(self.players[self.turn].seat)
         else:
+            self.departed.append(self._line(player))
             del self.players[pid]
 
-    def recharge(self, pid: str):
+    def recharge(self, pid: str, amount: int | None = None):
+        """Une recharge gratuite : le tapis de départ, ou le montant donné."""
         player = self.players[pid]
         if player.stack > 0 or (self.hand_running and player.in_hand):
             raise PokerError("Tu peux recharger seulement quand tu n'as plus de jetons.")
-        player.stack = self.start_stack
+        amount = amount or self.start_stack
+        player.stack = amount
+        player.received += amount
         player.recharges += 1
+
+    def set_blinds(self, small: int, big: int, ante: int = 0):
+        """Change les blinds. Elles comptent à partir de la prochaine main."""
+        if self.hand_running:
+            raise PokerError("Les blinds changent seulement entre deux mains.")
+        self.small_blind, self.big_blind, self.ante = small, big, ante
 
     # ---------- Outils ----------
 
@@ -105,7 +119,7 @@ class Table:
 
     @property
     def pot(self) -> int:
-        return sum(p.total for p in self.players.values())
+        return sum(p.total + p.dead for p in self.players.values())
 
     def _ordered(self, from_seat: int) -> list[Player]:
         """Les joueurs dans l'ordre de la table, à partir de ce siège inclus."""
@@ -167,7 +181,7 @@ class Table:
         self.runout_from = None
         self.deck = Deck(self.rng)
         for p in self.players.values():
-            p.cards, p.bet, p.total, p.last = [], 0, 0, ""
+            p.cards, p.bet, p.total, p.dead, p.last = [], 0, 0, 0, ""
             p.folded = p.acted = False
             p.in_hand = p.stack > 0
 
@@ -182,6 +196,7 @@ class Table:
                 "hand": self.hand_no,
                 "button": button.pid,
                 "blinds": [self.small_blind, self.big_blind],
+                "ante": self.ante,
                 "players": {
                     p.pid: {
                         "name": p.name,
@@ -204,6 +219,13 @@ class Table:
         self._pay(big, self.big_blind)
         big.last = "Big blind"
         self._record(big, "big_blind", big.bet)
+        # Comme dans les tournois actuels, la grosse blind paie l'ante de
+        # toute la table, après sa blind. C'est de l'argent mort.
+        ante = min(self.ante, big.stack)
+        if ante:
+            big.stack -= ante
+            big.dead += ante
+            self._record(big, "ante", ante)
 
         self.current_bet = self.big_blind
         self.min_raise = self.big_blind
@@ -325,6 +347,8 @@ class Table:
         if showdown:
             scores = {p.pid: best_hand(p.cards + self.board) for p in live}
         pots = self._split_pots(everyone, live)
+        pots[0]["amount"] += sum(p.dead for p in everyone)  # l'ante va au pot principal
+        pots = [pot for pot in pots if pot["amount"]]
         for pot in pots:
             contenders = pot["players"]
             best = max((scores.get(p.pid, ()) for p in contenders), default=())
@@ -350,12 +374,18 @@ class Table:
                     "pid": p.pid,
                     "name": p.name,
                     "amount": gains[p.pid],
-                    "hand": hand_name(scores[p.pid]) if showdown else "",
+                    "hand": describe(scores[p.pid]) if showdown else "",
                 }
                 for p in everyone
                 if gains[p.pid]
             ],
-            "hands": {pid: hand_name(score) for pid, score in scores.items()},
+            "hands": {pid: describe(score) for pid, score in scores.items()},
+            # Les 5 cartes de chaque main montrée, pour les mettre en valeur.
+            "best": {
+                p.pid: [c.code for c in best_five(p.cards + self.board)] for p in live
+            }
+            if showdown
+            else {},
             "runout_from": self.runout_from if showdown else None,
         }
         self.records[-1]["board"] = [c.code for c in self.board]
@@ -363,7 +393,7 @@ class Table:
         self.phase = "showdown"
         self.turn = None
         for p in everyone:
-            p.bet = p.total = 0
+            p.bet = p.total = p.dead = 0
 
     @staticmethod
     def _split_pots(everyone, live) -> list[dict]:
@@ -376,7 +406,7 @@ class Table:
             previous = level
         # Un joueur parti peut avoir misé plus que tous ceux qui restent.
         pots[-1]["amount"] += sum(max(0, p.total - previous) for p in everyone)
-        return [pot for pot in pots if pot["amount"]]
+        return pots
 
     def _update_stats(self, everyone, live, pots, gains, final_pot, showdown):
         winners = [p for p in everyone if gains[p.pid]]
@@ -399,21 +429,27 @@ class Table:
 
     def _remove_gone(self):
         for pid in [p.pid for p in self.players.values() if p.left]:
+            self.departed.append(self._line(self.players[pid]))
             del self.players[pid]
 
     # ---------- Résumé et nouvelle partie ----------
 
+    @staticmethod
+    def _line(player: Player) -> dict:
+        """Le bilan d'un joueur pour le résumé de la soirée."""
+        return {
+            "name": player.name,
+            "net": player.stack - player.received,
+            "wins": player.wins,
+            "knockouts": player.knockouts,
+            "recharges": player.recharges,
+            "left": player.left,
+        }
+
     def summary(self) -> dict:
-        ranking = [
-            {
-                "name": p.name,
-                "net": p.stack - self.start_stack * (1 + p.recharges),
-                "wins": p.wins,
-                "knockouts": p.knockouts,
-                "recharges": p.recharges,
-            }
-            for p in self.players.values()
-            if not p.left
+        # Ceux qui sont partis restent dans le résumé, avec leur bilan au départ.
+        ranking = [self._line(p) for p in self.players.values()] + [
+            {**line, "left": True} for line in self.departed
         ]
         ranking.sort(key=lambda line: line["net"], reverse=True)
         return {
@@ -450,7 +486,7 @@ class Table:
         me = self.players.get(viewer)
         hand = ""
         if me and me.live and len(self.board) >= 3:
-            hand = hand_name(best_hand(me.cards + self.board))
+            hand = describe(best_hand(me.cards + self.board))
         return {
             "phase": self.phase,
             "hand_no": self.hand_no,
@@ -459,6 +495,7 @@ class Table:
             "button": self.button,
             "turn": self.turn,
             "blinds": [self.small_blind, self.big_blind],
+            "ante": self.ante,
             "players": players,
             "actions": self.legal_actions(viewer),
             "my_hand": hand,

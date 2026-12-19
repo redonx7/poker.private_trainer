@@ -595,6 +595,7 @@ function actionText(action) {
   const text = {
     small_blind: `posts small blind ${amount}`,
     big_blind: `posts big blind ${amount}`,
+    ante: `posts ante ${amount}`,
     fold: "folds",
     check: "checks",
     call: `calls ${amount}`,

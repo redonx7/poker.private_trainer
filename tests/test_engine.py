@@ -4,7 +4,9 @@ import random
 
 import pytest
 
-from poker.cards import Card, Deck, best_hand, hand_name
+from itertools import combinations
+
+from poker.cards import Card, Deck, best_five, best_hand, describe, hand_name, score_five
 from poker.engine import PokerError, Table
 
 
@@ -12,9 +14,9 @@ def cards(text):
     return [Card.from_code(code) for code in text.split()]
 
 
-def make_table(stacks, hands=None, board="", button=0):
+def make_table(stacks, hands=None, board="", button=0, ante=0):
     """Une table avec des tapis et des cartes choisis. Joueurs : a, b, c..."""
-    table = Table(rng=random.Random(1))
+    table = Table(rng=random.Random(1), ante=ante)
     table.button = button - 1
     for index, stack in enumerate(stacks):
         pid = "abcdefghi"[index]
@@ -56,6 +58,38 @@ def test_deck_has_52_different_cards():
 )
 def test_hand_names(hand, name):
     assert hand_name(best_hand(cards(hand))) == name
+
+
+def test_fast_evaluation_matches_every_combination():
+    rng = random.Random(7)
+    deck = Deck(rng).cards
+    for _ in range(20_000):
+        hand = rng.sample(deck, rng.choice([5, 6, 7]))
+        assert best_hand(hand) == max(score_five(five) for five in combinations(hand, 5))
+
+
+@pytest.mark.parametrize(
+    "hand, name",
+    [
+        ("As Ks Qs Js Ts", "Quinte flush royale"),
+        ("9h 8h 7h 6h 5h", "Quinte flush au 9"),
+        ("As Ah Ad Ac Kd", "Carré d'As"),
+        ("Ks Kh Kd 7c 7d", "Full aux Rois par les 7"),
+        ("Qs 9s 7s 4s 2s", "Couleur à la Dame"),
+        ("5h 4d 3c 2s Ah", "Quinte au 5"),
+        ("Js Jh Jd 4c 2d", "Brelan de Valets"),
+        ("As Ad Ts Tc 2h", "Double paire, As et 10"),
+        ("Qh Qd 9c 5s 2d", "Paire de Dames"),
+        ("Ad Jc 8s 5h 3c", "Hauteur As"),
+    ],
+)
+def test_detailed_names(hand, name):
+    assert describe(best_hand(cards(hand))) == name
+
+
+def test_best_five_cards():
+    five = best_five(cards("As Ah 9d 9c 2s 7h Kd"))
+    assert sorted(c.code for c in five) == sorted(["As", "Ah", "9d", "9c", "Kd"])
 
 
 def test_kickers_decide():
@@ -216,6 +250,55 @@ def test_call_is_limited_to_what_the_all_in_player_has():
     assert "raise" not in table.legal_actions("a")
 
 
+# ---------- Ante et changement de blinds ----------
+
+
+def test_big_blind_ante_is_dead_money():
+    table = make_table([1000, 1000, 1000], ante=20)
+    big = table.players["c"]
+    assert (big.bet, big.dead, big.stack) == (20, 20, 960)
+    assert table.pot == 50
+    assert table.legal_actions("a")["call"] == 20  # l'ante ne compte pas dans la mise
+    table.act("a", "fold")
+    table.act("b", "fold")
+    # La grosse blind récupère sa blind et son ante, et gagne la petite blind.
+    assert stacks(table) == {"a": 1000, "b": 990, "c": 1010}
+    assert table.result["pot"] == 40
+
+
+def test_short_big_blind_pays_the_blind_before_the_ante():
+    table = make_table([1000, 1000, 30], ante=20)
+    big = table.players["c"]
+    assert (big.bet, big.dead, big.stack) == (20, 10, 0)
+
+
+def test_ante_goes_to_the_main_pot():
+    table = make_table(
+        [1000, 1000, 100],
+        {"a": "Ks Kh", "b": "Qs Qh", "c": "As Ah"},
+        "2c 3d 7h 8s Jc",
+        ante=20,
+    )
+    table.act("a", "raise", 500)
+    table.act("b", "call")
+    table.act("c", "call")  # tapis : 20 de blind plus 60
+    while table.hand_running:
+        table.act(table.turn, "check")
+    # c gagne le pot principal : 3 x 80 + l'ante. a gagne le reste.
+    assert stacks(table) == {"a": 1000 - 500 + 2 * 420, "b": 500, "c": 260}
+
+
+def test_blinds_change_only_between_hands():
+    table = make_table([1000, 1000])
+    with pytest.raises(PokerError):
+        table.set_blinds(50, 100)
+    table.act("a", "fold")
+    table.set_blinds(50, 100, 100)
+    table.start_hand()
+    assert table.legal_actions(table.turn)["call"] == 50
+    assert table.view("a")["blinds"] == [50, 100] and table.view("a")["ante"] == 100
+
+
 # ---------- Départs et recharges ----------
 
 
@@ -246,6 +329,25 @@ def test_recharge_only_without_chips():
     table.recharge("a")
     assert table.players["a"].stack == 1000
     assert table.players["a"].recharges == 1
+    table.players["a"].stack = 0
+    table.recharge("a", 2500)  # avec des blinds qui montent, la recharge suit
+    assert table.players["a"].stack == 2500
+
+
+def test_players_who_left_stay_in_the_summary():
+    table = Table(rng=random.Random(1))
+    for pid in "abcd":
+        table.add_player(pid, pid.upper())
+    table.start_hand()
+    table.remove_player("b")  # pendant la main
+    while table.hand_running:
+        table.act(table.turn, "fold")
+    table.remove_player("c")  # entre deux mains
+    table.start_hand()
+    lines = {line["name"]: line for line in table.summary()["ranking"]}
+    assert set(lines) == {"A", "B", "C", "D"}
+    assert lines["B"]["left"] and lines["C"]["left"] and not lines["A"]["left"]
+    assert sum(line["net"] for line in lines.values()) == -table.pot  # blinds au milieu
 
 
 # ---------- Secret des cartes ----------
@@ -326,13 +428,16 @@ def test_ten_thousand_random_hands_keep_every_chip():
         for p in table.players.values():
             if p.stack == 0:
                 table.recharge(p.pid)
+        if hands % 50 == 0:  # des blinds qui montent, avec ou sans ante
+            big = rng.choice([20, 40, 100, 200, 600])
+            table.set_blinds(big // 2, big, rng.choice([0, big]))
         expected = sum(p.stack for p in table.players.values() if not p.left)
         table.start_hand()
         steps = 0
         while table.hand_running:
             steps += 1
             assert steps < 500
-            chips = sum(p.stack + p.total for p in table.players.values())
+            chips = sum(p.stack + p.total + p.dead for p in table.players.values())
             assert chips == expected
             assert all(p.stack >= 0 for p in table.players.values())
             present = [p for p in table.players.values() if not p.left]
