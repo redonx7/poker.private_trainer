@@ -117,7 +117,8 @@ def equity_vs_range(hero, hands, board=(), samples=1500, rng=None, opponents=1) 
     """
     rng = rng or random.Random()
     dead = set(hero) | set(board)
-    choices = [pair for hand in hands for pair in COMBOS[hand] if pair[0] not in dead and pair[1] not in dead]
+    # Trié : avec le même tirage, le même résultat, quel que soit l'ordre interne de l'ensemble.
+    choices = [pair for hand in sorted(hands) for pair in COMBOS[hand] if pair[0] not in dead and pair[1] not in dead]
     if not choices:
         return 0.5
     hero_cards = [CARDS[code] for code in hero]
