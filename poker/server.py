@@ -2,11 +2,13 @@
 
 import asyncio
 import json
+import logging
 import socket
 import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -15,10 +17,11 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import trainer
-from .accounts import DB_PATH, AccountError, Accounts, name_key
+from .accounts import DB_PATH, AccountError, Accounts, name_key, stamp
 from .engine import PokerError
 from .limits import Bucket, Window
 from .room import Room, check_settings, new_code
+from .tournament import Calendar, TournamentRoom
 
 STATIC = Path(__file__).parent.parent / "static"
 MAX_ROOMS = 500
@@ -40,6 +43,8 @@ MAX_BODY = 8192  # octets : les demandes envoyées au serveur sont toutes petite
 # Les hachages de mots de passe passent par 2 fils à eux : une rafale d'essais attend son
 # tour sans prendre les fils dont le reste du serveur a besoin.
 HASHING = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hachage")
+REGISTRATIONS = Window(60, 10 * 60)  # inscriptions et désinscriptions aux tournois
+TOURNAMENT_TICK = 5  # secondes entre deux passages du calendrier des tournois
 
 # Défense en profondeur : la page ne charge que ses propres fichiers.
 SECURITY_HEADERS = {
@@ -70,6 +75,10 @@ def record_result(account: int, result: dict):
     store().record_game(account, result)
 
 
+# Les tournois : leurs tables sont dans rooms, comme les autres (voir poker/tournament.py).
+calendar = Calendar(lambda: store(), rooms, lambda account, result: record_result(account, result))
+
+
 def client_ip(connection) -> str:
     """L'adresse du joueur. Derrière Caddy, uvicorn la lit dans X-Forwarded-For."""
     return connection.client.host if connection.client else "?"
@@ -78,13 +87,13 @@ def client_ip(connection) -> str:
 def clean_rooms():
     now = time.monotonic()
     for code, room in list(rooms.items()):
-        if room.empty_since is None:
-            continue
+        if room.empty_since is None or isinstance(room, TournamentRoom):
+            continue  # le calendrier ferme lui-même les tables des tournois
         humans = any(not member.bot for member in room.members.values())
         if now - room.empty_since > (ROOM_LIFETIME if humans else UNUSED_ROOM_LIFETIME):
             room.close()
             del rooms[code]
-    for window in (CREATIONS, WRONG_CODES, EXERCISES, SIGNUPS, LOGINS, NAME_TRIES, RECOVERIES):
+    for window in (CREATIONS, WRONG_CODES, EXERCISES, SIGNUPS, LOGINS, NAME_TRIES, RECOVERIES, REGISTRATIONS):
         window.prune()
     global last_prune
     if accounts is not None and now - last_prune > 60 * 60:
@@ -98,11 +107,21 @@ async def clean_forever():
         clean_rooms()
 
 
+async def tournaments_forever():
+    while True:
+        await asyncio.sleep(TOURNAMENT_TICK)
+        try:
+            calendar.tick()
+        except Exception:
+            logging.exception("Le calendrier des tournois a eu un problème")
+
+
 @asynccontextmanager
 async def lifespan(_app):
-    cleaner = asyncio.create_task(clean_forever())
+    tasks = [asyncio.create_task(clean_forever()), asyncio.create_task(tournaments_forever())]
     yield
-    cleaner.cancel()
+    for task in tasks:
+        task.cancel()
     for room in rooms.values():
         room.close()  # les bilans des parties en cours sont gardés avant l'arrêt
     rooms.clear()
@@ -280,7 +299,54 @@ async def delete_account(data: Password, request: Request):
         for member in room.members.values():
             if member.account == account["id"]:
                 member.account = None
+    calendar.forget(account["id"])
     return {}
+
+
+# ---------- Tournois ----------
+
+
+async def maybe_signed_in(request: Request) -> dict | None:
+    token = bearer(request)
+    return await asyncio.to_thread(store().session, token) if token else None
+
+
+@app.get("/api/tournaments")
+async def tournaments_list(request: Request):
+    account = await maybe_signed_in(request)
+    return {"tournaments": calendar.overview(account and account["id"]), "now": stamp(datetime.now(timezone.utc))}
+
+
+@app.get("/api/tournaments/{tid}")
+async def tournament_detail(tid: int, request: Request):
+    account = await maybe_signed_in(request)
+    item = calendar.detail(tid, account and account["id"])
+    if item is None:
+        raise HTTPException(404, "Ce tournoi n'existe pas.")
+    return {**item, "now": stamp(datetime.now(timezone.utc))}
+
+
+async def registration(tid: int, request: Request, change) -> dict:
+    account = await signed_in(request)
+    ip = client_ip(request)
+    if REGISTRATIONS.full(ip):
+        raise HTTPException(429, "Trop de demandes. Réessaie dans quelques minutes.")
+    REGISTRATIONS.add(ip)
+    try:
+        change(tid, account["id"])
+    except AccountError as error:
+        raise HTTPException(400, str(error)) from None
+    return {**calendar.detail(tid, account["id"]), "now": stamp(datetime.now(timezone.utc))}
+
+
+@app.post("/api/tournaments/{tid}/register")
+async def tournament_register(tid: int, request: Request):
+    return await registration(tid, request, store().register)
+
+
+@app.post("/api/tournaments/{tid}/unregister")
+async def tournament_unregister(tid: int, request: Request):
+    return await registration(tid, request, store().unregister)
 
 
 # ---------- Entraîneur ----------
@@ -348,6 +414,8 @@ async def serve(ws: WebSocket, ip: str):
             if hello.get("session"):
                 account = await asyncio.to_thread(store().session, hello["session"])
             member = room.find_by_token(hello.get("token"))
+            if member is None and account and isinstance(room, TournamentRoom):
+                member = room.find_by_account(account["id"])  # sa place dans le tournoi
             if member is None:
                 if account is None and not hello.get("name"):
                     await ws.send_json({"type": "need_name"})
@@ -373,6 +441,9 @@ async def serve(ws: WebSocket, ip: str):
         while True:
             try:
                 message = await read_message(ws)
+                if not room.has(member):
+                    await ws.close(4002)  # tournoi : il a changé de table
+                    return
                 if not bucket.allow():
                     await ws.close(1008)  # bien plus de messages qu'un joueur n'en envoie
                     return
@@ -408,6 +479,11 @@ async def training_page():
 
 @app.get("/compte")
 async def account_page():
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/tournoi/{tid}")
+async def tournament_page(tid: str):
     return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
 

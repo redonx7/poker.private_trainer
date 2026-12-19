@@ -26,9 +26,12 @@ from .review import (
     spots,
 )
 
+# Les 9 premiers servent aux tables privées ; les tournois en demandent jusqu'à 17.
 BOT_NAMES = [
     "Bot Ada", "Bot Max", "Bot Zoé", "Bot Léo", "Bot Inès",
     "Bot Tom", "Bot Lou", "Bot Sam", "Bot Nina",
+    "Bot Yann", "Bot Eva", "Bot Hugo", "Bot Lina", "Bot Noé",
+    "Bot Jade", "Bot Paul", "Bot Mia", "Bot Théo",
 ]
 
 # Le style de chaque bot. loose : largeur des mains jouées ; aggression : goût
@@ -43,7 +46,9 @@ STYLES = {
 BOT_STYLES = {
     "Bot Ada": "solide", "Bot Max": "joueur", "Bot Zoé": "prudent", "Bot Léo": "curieux",
     "Bot Inès": "solide", "Bot Tom": "joueur", "Bot Lou": "curieux", "Bot Sam": "prudent",
-    "Bot Nina": "solide",
+    "Bot Nina": "solide", "Bot Yann": "joueur", "Bot Eva": "prudent", "Bot Hugo": "curieux",
+    "Bot Lina": "joueur", "Bot Noé": "prudent", "Bot Jade": "curieux", "Bot Paul": "solide",
+    "Bot Mia": "joueur", "Bot Théo": "prudent",
 }
 STYLE_NAMES = {"solide": "solide", "prudent": "prudent", "joueur": "agressif", "curieux": "curieux"}
 TIGHTER = {"MP": "EP", "HJ": "MP", "CO": "HJ", "BTN": "CO", "SB": "CO", "HU": "BTN"}

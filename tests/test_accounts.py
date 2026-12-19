@@ -118,7 +118,8 @@ def test_games_make_the_profile_and_deletion_erases_everything(store):
                                       "players": 2, "accuracy": None})
     profile = store.profile(account["id"])
     stats = profile["stats"]
-    assert stats["games"] == 3 and stats["hands"] == 90 and stats["net"] == 2350
+    assert stats["games"] == 3 and stats["hands"] == 90
+    assert stats["free"] == 1 and stats["net"] == 350  # les sit and go se jugent à la place, pas aux jetons
     assert stats["sng"] == 2 and stats["sng_wins"] == 1 and stats["accuracy"] == 80
     assert [game["game"] for game in profile["games"]] == ["duo", "holdem", "holdem"]
     with pytest.raises(AccountError):

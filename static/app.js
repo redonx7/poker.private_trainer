@@ -209,6 +209,16 @@ function connect(extra = {}) {
       autoTurn = null;
       toast(data.message);
       render();
+    } else if (data.type === "moved") {
+      // Tournoi : la table a été équilibrée, on rejoint la nouvelle.
+      finished = true;
+      store.set(`token-${data.code}`, data.token);
+      code = data.code;
+      toast(`Tu changes de table : table ${data.table}`);
+      connect();
+    } else if (data.type === "closed") {
+      finished = true;
+      goTournament(data.tournament, data.message);
     } else if (data.type === "need_name") {
       finished = true;
       showJoin();
@@ -221,6 +231,10 @@ function connect(extra = {}) {
     if (finished || quitting || current !== socket) return;
     if (event.code === 4001) {
       showMessage("Table ouverte ailleurs", "Tu joues maintenant depuis un autre onglet ou téléphone.", "Reprendre ici", () => connect(extra));
+      return;
+    }
+    if ((event.code === 4002 || event.code === 4003) && state?.tournament) {
+      goTournament(state.tournament.id); // tournoi : la page dit où est sa table
       return;
     }
     retries += 1;
@@ -241,7 +255,9 @@ function goHome(message) {
 function leave() {
   quitting = true;
   send({ type: "leave" });
-  goHome("Tu as quitté la table");
+  const tour = state?.tournament;
+  if (tour) goTournament(tour.id, state.spectator || state.state === "ended" ? null : "Tu as quitté le tournoi");
+  else goHome("Tu as quitté la table");
 }
 
 // Les sons et vibrations qui accompagnent un nouvel état.
@@ -293,6 +309,7 @@ function nameFields() {
 }
 
 function enter(roomCode, identity) {
+  stopTournament();
   code = roomCode;
   quitting = false;
   startedAt = Date.now();
@@ -304,6 +321,7 @@ function logo() {
 }
 
 function showHome() {
+  stopTournament();
   const identity = nameFields();
   const codeInput = h("input", { type: "text", maxLength: 6, autocomplete: "off", autocapitalize: "characters", placeholder: "6 caractères" });
 
@@ -345,6 +363,7 @@ function showHome() {
     h("button", { class: "train-entry", onclick: openTrainer },
       h("span", {}, h("strong", {}, "S'entraîner seul"), h("span", { class: "small muted" }, "Des exercices courts, notés comme la review.")),
       icon("next")),
+    tournamentEntry(),
     accountEntry()));
 }
 
@@ -864,7 +883,12 @@ const showResult = () => state.table.phase === "showdown" && !settling;
 
 function topBar() {
   const { table, level } = state;
-  const notes = [state.alive && `${state.alive} en course`, state.ending && "dernière main"].filter(Boolean);
+  const tour = state.tournament;
+  const notes = [
+    tour && `table ${tour.table}`,
+    state.alive && `${state.alive} en course`,
+    state.ending && "dernière main",
+  ].filter(Boolean);
   const title = level
     ? [h("strong", {}, `Niveau ${level.number} · ${chips(level.blinds[0])}/${chips(level.blinds[1])}`,
         level.ante ? h("span", { class: "ante" }, ` · ante ${chips(level.ante)}`) : null),
@@ -1116,7 +1140,9 @@ function controls(me) {
   }
   if (!legal.fold) {
     if (me.place) {
-      return h("p", { class: "wait muted" }, `Tu termines ${ordinal(me.place)}. La partie continue sans toi.`);
+      return h("p", { class: "wait muted" }, state.tournament
+        ? `Tu termines ${ordinal(me.place)} sur ${state.tournament.entrants}. Le tournoi continue sans toi.`
+        : `Tu termines ${ordinal(me.place)}. La partie continue sans toi.`);
     }
     if (me.stack === 0 && !(table.turn && me.in_hand) && state.settings.mode !== "sng") {
       return [h("p", { class: "wait muted" }, "Tu n'as plus de jetons."),
@@ -1131,7 +1157,9 @@ function controls(me) {
       const lead = table.players.find((p) => p.team === me.team && p.lead);
       if (lead) text += ` ${lead.name} décide pour votre équipe cette main.`;
     }
-    else if (state.paused) text = "La partie reprendra dès qu'un autre joueur revient.";
+    else if (state.paused) {
+      text = state.tournament ? "Ta table attend un joueur d'une autre table." : "La partie reprendra dès qu'un autre joueur revient.";
+    }
     return h("p", { class: "wait muted" }, text);
   }
 
@@ -1149,6 +1177,16 @@ function controls(me) {
 
 // Un spectateur peut seulement s'asseoir, si une place est libre, ou partir.
 function watchControls() {
+  const tour = state.tournament;
+  if (tour) {
+    const text = tour.place
+      ? `Tu termines ${ordinal(tour.place)} sur ${tour.entrants}. Tu regardes la suite.`
+      : `Tu regardes la table ${tour.table} du tournoi.`;
+    return [h("p", { class: "wait muted" }, text),
+      h("div", { class: "row" },
+        h("button", { onclick: () => { quitting = true; send({ type: "leave" }); goHome(); } }, "Accueil"),
+        h("button", { class: "main", onclick: leave }, "Voir le tournoi"))];
+  }
   const sng = state.settings.mode === "sng";
   let text = "La table est complète : tu regardes la partie.";
   if (state.can_sit) text = "Une place est libre : assieds-toi pour jouer dès la prochaine main.";
@@ -1368,9 +1406,15 @@ function showMenu() {
   };
   dialog.append(h("div", { class: "stack" },
     h("div", { class: "dialog-title" },
-      h("h2", {}, `Table ${state.code}`),
+      h("h2", {}, state.tournament ? state.tournament.label : `Table ${state.code}`),
       h("button", { class: "icon", "aria-label": "Fermer", onclick: close() }, icon("close"))),
-    h("button", { onclick: close(() => share("Rejoins ma table de poker :", `${inviteBase}/t/${state.code}`)) }, "Inviter un ami"),
+    state.tournament && h("dl", { class: "facts tournament-facts" },
+      [["Table", `${state.tournament.table} sur ${state.tournament.tables}`],
+        ["En course", `${state.tournament.alive} sur ${state.tournament.entrants}`],
+        ["Tapis moyen", chips(state.tournament.average)]].map(([title, text]) => h("div", {}, h("dt", {}, title), h("dd", {}, text)))),
+    state.tournament
+      ? h("button", { onclick: close(() => share(`Viens suivre le ${state.tournament.label.toLowerCase()} :`, `${inviteBase}/tournoi/${state.tournament.id}`)) }, "Partager le tournoi")
+      : h("button", { onclick: close(() => share("Rejoins ma table de poker :", `${inviteBase}/t/${state.code}`)) }, "Inviter un ami"),
     h("section", { class: "prefs" },
       toggle("Sons", prefs.sound, remember("sound", "on", "off")),
       toggle("Vibrations", prefs.vibrate, remember("vibrate", "on", "off")),
@@ -1390,7 +1434,21 @@ function showMenu() {
       h("button", { onclick: close(() => send({ type: "add_bot" })), disabled: state.table.players.length >= state.max_players }, "Ajouter un bot"),
       h("button", { onclick: close(() => send({ type: "remove_bot" })), disabled: !state.table.players.some((p) => p.bot) }, "Retirer un bot")),
     isHost && h("button", { onclick: close(() => send({ type: "end" })), disabled: state.ending }, sng ? "Arrêter après cette main" : "Terminer après cette main"),
-    h("button", { class: "danger", onclick: close(leave) }, "Quitter la table")));
+    h("button", { class: "danger", onclick: close(state.tournament && !state.spectator ? confirmAbandon : leave) },
+      state.tournament && !state.spectator ? "Abandonner le tournoi" : "Quitter la table")));
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function confirmAbandon() {
+  const dialog = h("dialog", { onclose: () => dialog.remove() },
+    h("div", { class: "stack" },
+      h("h2", {}, "Abandonner le tournoi ?"),
+      h("p", { class: "muted" }, `Tu prends la place du moment, ${ordinal(state.alive || 1)}, et tu ne pourras pas revenir. `
+        + "Pour une pause, ferme simplement l'app : tes mains seront couchées jusqu'à ton retour."),
+      h("div", { class: "row" },
+        h("button", { onclick: () => dialog.close() }, "Rester"),
+        h("button", { class: "danger", onclick: () => { dialog.close(); leave(); } }, "Abandonner"))));
   document.body.append(dialog);
   dialog.showModal();
 }
@@ -1463,7 +1521,8 @@ function reviewSection() {
   if (!review) {
     return h("section", { class: "stack review" }, h("h2", {}, "Ta review"),
       h("p", { class: "muted" }, state.reviewing ? "Ta review se prépare…"
-        : state.settings.game === "blind_bluff" ? "La review note seulement les parties de Texas Hold'em." : "Pas de review pour cette partie."));
+        : state.tournament ? "La review ne note pas encore les tournois."
+          : state.settings.game === "blind_bluff" ? "La review note seulement les parties de Texas Hold'em." : "Pas de review pour cette partie."));
   }
   const { counts } = review;
   const tally = [
@@ -1817,7 +1876,10 @@ document.addEventListener("keydown", (event) => {
 
 addEventListener("popstate", () => {
   if (code) return; // en partie, l'adresse ne change pas l'écran
-  if (location.pathname === "/entrainement") showTrainer();
+  stopTournament();
+  const tournamentPath = location.pathname.match(/^\/tournoi\/(\d+)$/);
+  if (tournamentPath) showTournament(Number(tournamentPath[1]));
+  else if (location.pathname === "/entrainement") showTrainer();
   else if (location.pathname === "/compte") showAccount();
   else {
     trainer = null;
@@ -1972,13 +2034,15 @@ function showRecoveryCode(recovery, renewed) {
     next));
 }
 
+const GAME_MODES = { free: "partie libre", sng: "sit and go", tournament: "tournoi" };
+
 function gameLine(game) {
-  const sng = game.mode === "sng" && game.place;
-  const result = sng ? `${ordinal(game.place)} sur ${game.players}` : signed(game.net);
+  const ranked = game.mode !== "free" && game.place;
+  const result = ranked ? `${ordinal(game.place)} sur ${game.players}` : signed(game.net);
   return h("li", {},
     h("span", {},
       h("strong", {}, GAMES[game.game] ?? game.game),
-      h("span", { class: "small muted" }, ` · ${game.mode === "sng" ? "sit and go" : "partie libre"}`),
+      h("span", { class: "small muted" }, ` · ${GAME_MODES[game.mode] ?? game.mode}`),
       h("br"),
       h("span", { class: "small muted" }, `${formatDay(game.played)} · ${plural(game.hands, "main")}`)),
     h("span", { class: "result" },
@@ -1991,8 +2055,10 @@ function showProfile({ account: me, stats, games }) {
   const facts = [
     ["Parties terminées", number(stats.games)],
     ["Mains jouées", number(stats.hands)],
-    ["Bilan des jetons", signed(stats.net)],
+    ["Bilan en partie libre", stats.free ? signed(stats.net) : "Aucune jouée"],
     ["Sit and go", stats.sng ? `${number(stats.sng_wins)} gagné${stats.sng_wins > 1 ? "s" : ""} sur ${number(stats.sng)}` : "Aucun joué"],
+    ["Tournois", stats.tournaments
+      ? `${number(stats.tournaments)} joué${stats.tournaments > 1 ? "s" : ""} · au mieux ${ordinal(stats.best)}` : "Aucun joué"],
     stats.accuracy !== null && ["Précision moyenne en review", `${stats.accuracy} %`],
   ].filter(Boolean);
   app.replaceChildren(h("div", { class: "page account" },
@@ -2051,14 +2117,20 @@ function confirmDelete() {
 
 const formatDate = (when) => new Date(when).toLocaleString("fr-FR", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
 
+// « Ana », « Ana et Léo », « Ana, Léo et Zoé », puis « Ana, Léo et 4 autres ».
+function listing(names, most = 3) {
+  if (names.length > most) return `${names.slice(0, most - 1).join(", ")} et ${names.length - most + 1} autres`;
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} et ${names.at(-1)}` : names.join("");
+}
+
 function summaryFacts() {
   const { summary } = state;
   const best = Math.max(0, ...summary.ranking.map((line) => line.knockouts));
   const killers = summary.ranking.filter((line) => best && line.knockouts === best).map((line) => line.name);
   return [
-    ["Plus gros pot", summary.biggest_pot && `${number(summary.biggest_pot.amount)} pour ${summary.biggest_pot.names.join(" et ")}`],
+    ["Plus gros pot", summary.biggest_pot && `${number(summary.biggest_pot.amount)} pour ${listing(summary.biggest_pot.names)}`],
     ["Plus gros tapis gagné", summary.biggest_all_in ? `${number(summary.biggest_all_in.amount)} par ${summary.biggest_all_in.name}` : "Aucun ce soir"],
-    ["Le plus d'éliminations", killers.length ? `${killers.join(" et ")} (${best})` : "Personne n'a été éliminé"],
+    ["Le plus d'éliminations", killers.length ? `${listing(killers)} (${best})` : "Personne n'a été éliminé"],
   ];
 }
 
@@ -2068,7 +2140,10 @@ function summaryText() {
     ? `${ordinal(line.place)} ${line.name}`
     : `${index + 1}. ${line.name} : ${signed(line.net)}`);
   const facts = summaryFacts().map(([title, text]) => `${title} : ${text}`);
-  return [`${sng ? "Sit and go" : "Soirée poker"}, ${plural(state.summary.hands, "main")}`, ...lines, "", ...facts, "", "Jetons fictifs."].join("\n");
+  const tour = state.tournament;
+  const title = tour ? `${tour.label}, ${plural(tour.entrants, "joueur")}`
+    : `${sng ? "Sit and go" : "Soirée poker"}, ${plural(state.summary.hands, "main")}`;
+  return [title, ...lines, "", ...facts, "", "Jetons fictifs."].join("\n");
 }
 
 function dateSection(isHost) {
@@ -2095,7 +2170,7 @@ let dateDraft = "";
 
 function rankingTable(summary) {
   if (summary.mode === "sng") {
-    return h("table", { class: "ranking" },
+    return h("table", { class: "ranking places" },
       h("thead", {}, h("tr", {}, h("th", {}, "Place"), h("th", {}, duo() ? "Équipe" : "Joueur"), h("th", {}, "Pots gagnés"), h("th", {}, "Éliminés"))),
       h("tbody", {}, summary.ranking.map((line) => h("tr", { class: line.place === 1 ? "up" : "" },
         h("td", {}, ordinal(line.place)), h("td", {}, line.name), h("td", {}, line.wins), h("td", {}, line.knockouts)))));
@@ -2118,6 +2193,7 @@ function showSummary() {
     old.addEventListener("blur", () => setTimeout(() => state?.state === "ended" && showSummary()), { once: true });
     return;
   }
+  if (state.tournament) return showTournamentEnd();
   const sng = summary.mode === "sng";
   const myself = state.table.players.find((p) => p.pid === state.me);
   const myName = myself?.team_name ?? myself?.name;
@@ -2144,6 +2220,249 @@ function showSummary() {
     state.spectator && state.can_sit && h("button", { onclick: () => send({ type: "sit" }) }, "S'asseoir pour la revanche"),
     dateSection(isHost),
     h("button", { class: "plain danger", onclick: leave }, "Quitter la table")));
+}
+
+function showTournamentEnd() {
+  const { summary, tournament: tour } = state;
+  const winner = summary.ranking[0];
+  const mine = tour.place;
+  // Sans humain en course, les bots ne finissent pas le tournoi entre eux : leurs jetons les classent.
+  const ending = summary.by_chips ? "Il ne restait que des bots : ils sont classés selon leurs jetons."
+    : winner ? `${winner.name} remporte le tournoi.` : "Le tournoi est fini.";
+  const headline = mine === 1 ? "Tu remportes le tournoi. Bravo !"
+    : `${ending}${mine ? ` Tu termines ${ordinal(mine)} sur ${tour.entrants}.` : ""}`;
+  app.replaceChildren(h("div", { class: "page summary" },
+    h("header", { class: "stack" }, h("h1", {}, "Fin du tournoi"), h("p", { class: "muted" }, headline)),
+    rankingTable(summary),
+    h("dl", { class: "facts" }, summaryFacts().map(([title, text]) => h("div", {}, h("dt", {}, title), h("dd", {}, text)))),
+    h("button", { onclick: () => share(summaryText()) }, "Partager le classement"),
+    h("button", { class: "main", onclick: leave }, "Voir le tournoi")));
+}
+
+// ---------- Tournois ----------
+
+const PARIS = "Europe/Paris";
+const TOURNAMENT_FACTS = ["18 places, tables de 6", "1 500 jetons", "Niveaux de 5 minutes", "Gratuit, sans lot"];
+let tournaments = null; // la dernière liste reçue du serveur
+let tournamentShown = null; // l'id du tournoi affiché
+let tournamentPoll = null; // la prochaine mise à jour de sa page
+let tournamentTick = null; // le compte à rebours, chaque seconde
+let clockSkew = 0; // l'heure du serveur moins celle de l'appareil, en ms
+
+const serverNow = () => Date.now() + clockSkew;
+const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
+function syncClock(now) {
+  if (now) clockSkew = Date.parse(now) - Date.now();
+}
+
+// « ce soir », « aujourd'hui », « demain », « lundi 21 décembre » : l'heure est déjà dans le nom.
+function tournamentDay(item) {
+  const day = (date) => date.toLocaleDateString("fr-FR", { timeZone: PARIS });
+  const start = new Date(item.starts);
+  if (day(start) === day(new Date(serverNow()))) {
+    return parseInt(item.label.replace(/^Tournoi de /, ""), 10) >= 18 ? "ce soir" : "aujourd'hui";
+  }
+  if (day(start) === day(new Date(serverNow() + 86400000))) return "demain";
+  return start.toLocaleDateString("fr-FR", { weekday: "long", day: "numeric", month: "long", timeZone: PARIS });
+}
+
+const registrations = (count) => (count ? plural(count, "inscription") : "aucune inscription");
+
+function countdown(item) {
+  const seconds = Math.max(0, Math.round((Date.parse(item.starts) - serverNow()) / 1000));
+  if (seconds < 60) return seconds ? `départ dans ${seconds} s` : "départ imminent";
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `départ dans ${minutes} min`;
+  const rest = minutes % 60;
+  return `départ dans ${Math.floor(minutes / 60)} h${rest ? ` ${String(rest).padStart(2, "0")}` : ""}`;
+}
+
+async function loadTournaments() {
+  const data = await api("/api/tournaments");
+  syncClock(data.now);
+  tournaments = data.tournaments;
+  return tournaments;
+}
+
+// Celui de l'accueil : le sien qui a commencé, sinon celui qui se joue, le prochain, le dernier fini.
+function featured(items) {
+  return items.find((t) => t.table) || items.find((t) => t.state === "running")
+    || items.find((t) => t.state === "open") || [...items].reverse().find((t) => t.state === "finished");
+}
+
+function tournamentEntry() {
+  const slot = h("div", { class: "tournament-slot" });
+  const fill = (items) => {
+    const item = items && featured(items);
+    slot.replaceChildren(...(item ? [tournamentCard(item)] : []));
+  };
+  fill(tournaments);
+  loadTournaments().then(fill).catch(() => {});
+  return slot;
+}
+
+function tournamentCard(item) {
+  let text;
+  if (item.table) text = "Il a commencé : rejoins ta table";
+  else if (item.state === "running") text = `En cours · ${item.alive} en course sur ${item.entrants}`;
+  else if (item.state === "finished") text = item.place ? `Fini · tu termines ${ordinal(item.place)}` : `Fini · ${item.winner} gagne`;
+  else text = `${capitalize(tournamentDay(item))} · ${item.mine ? "ta place est réservée" : registrations(item.registered)}`;
+  return h("button", { class: `train-entry tournament-entry${item.table ? " live" : ""}`, onclick: () => openTournament(item.id) },
+    h("span", {}, h("strong", {}, item.label), h("span", { class: "small muted" }, text)),
+    icon("next"));
+}
+
+function openTournament(id) {
+  history.pushState({ tournament: id }, "", `/tournoi/${id}`);
+  showTournament(id);
+}
+
+function leaveTournament() {
+  stopTournament();
+  if (history.state?.tournament) {
+    history.back(); // popstate ramène à l'accueil
+  } else {
+    history.replaceState(null, "", "/");
+    showHome();
+  }
+}
+
+function stopTournament() {
+  clearTimeout(tournamentPoll);
+  clearInterval(tournamentTick);
+  tournamentPoll = tournamentTick = tournamentShown = null;
+}
+
+// Depuis une table : la page du tournoi la remplace.
+function goTournament(id, message) {
+  if (code) store.remove(`token-${code}`);
+  code = state = null;
+  document.querySelectorAll("dialog").forEach((dialog) => dialog.close());
+  history.replaceState(null, "", `/tournoi/${id}`);
+  showTournament(id);
+  if (message) toast(message);
+}
+
+async function showTournament(id, previous = null) {
+  clearTimeout(tournamentPoll);
+  tournamentShown = id;
+  const page = (...children) => app.replaceChildren(h("div", { class: "page tournament" },
+    trainHead("Tournoi", leaveTournament, "Retour à l'accueil"), ...children));
+  if (!previous) {
+    clearInterval(tournamentTick);
+    page(h("p", { class: "muted" }, "Chargement…"));
+  }
+  let item;
+  try {
+    item = await api(`/api/tournaments/${id}`);
+  } catch (error) {
+    if (tournamentShown !== id || code) return;
+    if (previous) {
+      tournamentPoll = setTimeout(() => showTournament(id, previous), 10000); // hors ligne un moment
+      return;
+    }
+    page(h("p", { class: "muted" }, error.message));
+    return;
+  }
+  if (tournamentShown !== id || code) return; // on est parti entre-temps
+  syncClock(item.now);
+  if (previous?.state === "open" && item.table) {
+    toast("Le tournoi commence !");
+    enter(item.table, {}); // il démarre sous nos yeux : direction la table
+    return;
+  }
+  renderTournament(item);
+  if (item.state === "open" || item.state === "running") {
+    const soon = item.state === "running" || Date.parse(item.starts) - serverNow() < 3 * 60000;
+    tournamentPoll = setTimeout(() => showTournament(id, item), soon ? 4000 : 30000);
+  }
+}
+
+function renderTournament(item) {
+  const top = window.scrollY;
+  app.replaceChildren(h("div", { class: "page tournament" },
+    trainHead(item.label, leaveTournament, "Retour à l'accueil"),
+    h("p", { class: "lead" }, tournamentStatus(item)),
+    tournamentAction(item),
+    h("ul", { class: "tags" }, TOURNAMENT_FACTS.map((fact) => h("li", {}, fact))),
+    tournamentPeople(item)));
+  window.scrollTo(0, top); // une mise à jour ne fait pas remonter la page
+  clearInterval(tournamentTick);
+  if (item.state === "open") {
+    tournamentTick = setInterval(() => {
+      const element = document.querySelector(".countdown");
+      if (element) element.textContent = countdown(item);
+    }, 1000);
+  }
+}
+
+function tournamentStatus(item) {
+  if (item.state === "open") return [capitalize(tournamentDay(item)), " · ", h("span", { class: "countdown" }, countdown(item))];
+  if (item.state === "running") {
+    const { level } = item;
+    const ante = level.ante ? ` · ante ${number(level.ante)}` : "";
+    return `Niveau ${level.number} · ${number(level.blinds[0])}/${number(level.blinds[1])}${ante} · ${item.alive} en course sur\u00a0${item.entrants}`;
+  }
+  if (item.state === "finished") return item.winner ? `Terminé · ${item.winner} gagne le tournoi` : "Terminé";
+  return "Annulé";
+}
+
+function tournamentAction(item) {
+  const note = (text) => h("p", { class: "box" }, text);
+  const finish = item.place && note(`Tu termines ${ordinal(item.place)} sur ${item.entrants}.`);
+  if (item.state === "running") {
+    return item.table ? h("button", { class: "main", onclick: () => enter(item.table, {}) }, "Rejoindre ma table") : finish;
+  }
+  if (item.state !== "open") return finish;
+  if (!store.get("session")) {
+    return h("div", { class: "stack" },
+      h("button", { class: "main", onclick: openAccount }, "Se connecter pour s'inscrire"),
+      h("p", { class: "small muted" }, "Il faut un compte : il garde ta place et ton classement."));
+  }
+  if (item.mine) {
+    return h("div", { class: "stack" },
+      note("Ta place est réservée. Reviens à l'heure du départ : ta table t'attendra. Si tu n'es pas là, tes mains seront couchées."),
+      h("button", { class: "plain", onclick: () => register(item, false) }, "Annuler mon inscription"));
+  }
+  if (item.registered >= item.seats) return note("Le tournoi est complet.");
+  return h("button", { class: "main", onclick: () => register(item, true) }, "S'inscrire");
+}
+
+async function register(item, yes) {
+  try {
+    const fresh = await api(`/api/tournaments/${item.id}/${yes ? "register" : "unregister"}`, { method: "POST" });
+    syncClock(fresh.now);
+    if (tournamentShown === item.id) renderTournament(fresh);
+    toast(yes ? "Inscription faite" : "Inscription annulée");
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function tournamentPeople(item) {
+  if (item.state === "open") {
+    return h("section", { class: "stack" },
+      h("h2", {}, `Inscriptions · ${item.registered} sur ${item.seats}`),
+      item.players.length
+        ? h("ul", { class: "list" }, item.players.map((name) => h("li", {}, h("span", { class: "who" }, avatar({ name }), name))))
+        : h("p", { class: "muted" }, "Personne pour l'instant."),
+      h("p", { class: "small muted" }, "Au départ, des bots prennent les places libres. Les tables s'équilibrent au fil des éliminations."));
+  }
+  const sections = [];
+  if (item.tables?.length && !item.table) {
+    sections.push(h("section", { class: "stack" }, h("h2", {}, "Tables"),
+      h("ul", { class: "list" }, item.tables.map((table) => h("li", {},
+        h("span", {}, h("strong", {}, `Table ${table.number}`), h("span", { class: "small muted" }, ` · ${plural(table.players, "joueur")}`)),
+        h("button", { class: "small", onclick: () => enter(table.code, {}) }, "Regarder"))))));
+  }
+  if (item.standings?.length) {
+    sections.push(h("section", { class: "stack" }, h("h2", {}, "Classement"),
+      h("ol", { class: "list standings" }, item.standings.map((line, index) => h("li", { class: line.place === 1 ? "up" : "" },
+        h("span", { class: "who" }, h("span", { class: "rank" }, line.place ? ordinal(line.place) : String(index + 1)), line.name),
+        line.chips !== undefined && h("span", { class: "small muted" }, `${number(line.chips)}${line.table ? ` · table ${line.table}` : ""}`))))));
+  }
+  return sections;
 }
 
 // ---------- Démarrage ----------
@@ -2177,6 +2496,8 @@ if (invitation) {
   else showJoin();
 } else if (location.pathname === "/compte") {
   showAccount();
+} else if (/^\/tournoi\/\d+$/.test(location.pathname)) {
+  showTournament(Number(location.pathname.split("/")[2]));
 } else if (location.pathname === "/entrainement") {
   const theme = new URLSearchParams(location.search).get("theme");
   history.replaceState(null, "", "/entrainement");

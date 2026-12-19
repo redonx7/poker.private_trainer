@@ -9,7 +9,8 @@ Choix, faciles à changer :
 - SQLite, dans un seul fichier (POKER_DB, data/poker.db par défaut) : le serveur
   tourne en un seul processus, une base séparée ne servirait à rien pour l'instant ;
 - on garde le bilan de chaque partie terminée, pour les statistiques ;
-- chacun peut supprimer son compte : tout ce qui le concerne est effacé.
+- chacun peut supprimer son compte : tout ce qui le concerne est effacé ;
+- la même base garde les tournois et leurs inscrits : tout l'accès à la base est ici.
 """
 
 import hashlib
@@ -64,7 +65,26 @@ CREATE TABLE IF NOT EXISTS games (
 );
 CREATE INDEX IF NOT EXISTS games_by_account ON games (account, played);
 CREATE INDEX IF NOT EXISTS sessions_by_account ON sessions (account);
+CREATE TABLE IF NOT EXISTS tournaments (
+    id INTEGER PRIMARY KEY,
+    starts TEXT NOT NULL UNIQUE,
+    state TEXT NOT NULL DEFAULT 'open',
+    seats INTEGER NOT NULL,
+    entrants INTEGER NOT NULL DEFAULT 0,
+    humans INTEGER NOT NULL DEFAULT 0,
+    finished TEXT,
+    winner TEXT
+);
+CREATE TABLE IF NOT EXISTS entries (
+    tournament INTEGER NOT NULL REFERENCES tournaments(id) ON DELETE CASCADE,
+    account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    registered TEXT NOT NULL,
+    place INTEGER,
+    PRIMARY KEY (tournament, account)
+);
+CREATE INDEX IF NOT EXISTS entries_by_account ON entries (account);
 """
+TOURNAMENT_FIELDS = {"state", "entrants", "humans", "finished", "winner"}
 
 
 class AccountError(Exception):
@@ -73,6 +93,15 @@ class AccountError(Exception):
 
 def now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def stamp(moment: datetime) -> str:
+    """Une heure UTC au format fixe : deux heures se comparent comme deux textes."""
+    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_stamp(text: str) -> datetime:
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
 
 
 def name_key(name: str) -> str:
@@ -249,8 +278,11 @@ class Accounts:
             if account is None:
                 return None
             totals = self.db.execute(
-                "SELECT COUNT(*) AS games, COALESCE(SUM(hands), 0) AS hands, COALESCE(SUM(net), 0) AS net,"
+                "SELECT COUNT(*) AS games, COALESCE(SUM(hands), 0) AS hands,"
+                # Le bilan des jetons ne compte que les parties libres : ailleurs, c'est la place qui compte.
+                " SUM(mode = 'free') AS free, COALESCE(SUM(CASE WHEN mode = 'free' THEN net END), 0) AS net,"
                 " SUM(mode = 'sng') AS sng, SUM(mode = 'sng' AND place = 1) AS sng_wins,"
+                " SUM(mode = 'tournament') AS tournaments, MIN(CASE WHEN mode = 'tournament' THEN place END) AS best,"
                 " ROUND(AVG(accuracy)) AS accuracy, COUNT(accuracy) AS reviewed"
                 " FROM games WHERE account = ?",
                 (account_id,),
@@ -262,9 +294,111 @@ class Accounts:
             ).fetchall()
         stats = {key: totals[key] or 0 for key in totals.keys()}
         stats["accuracy"] = int(totals["accuracy"]) if totals["accuracy"] is not None else None
+        stats["best"] = totals["best"]  # meilleure place en tournoi, ou None
         return {"account": account, "stats": stats, "games": [dict(row) for row in recent]}
 
+    # ---------- Tournois ----------
+
+    def plan_tournament(self, starts: datetime, seats: int):
+        """Prévoit un tournoi à cette heure, s'il ne l'est pas déjà."""
+        with self.lock:
+            self.db.execute("INSERT OR IGNORE INTO tournaments (starts, seats) VALUES (?, ?)", (stamp(starts), seats))
+
+    def tournaments(self, since: datetime, until: datetime) -> list[dict]:
+        """Les tournois qui commencent dans cet intervalle, avec leur nombre d'inscrits."""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT t.*, (SELECT COUNT(*) FROM entries WHERE tournament = t.id) AS registered"
+                " FROM tournaments t WHERE starts >= ? AND starts < ? ORDER BY starts",
+                (stamp(since), stamp(until)),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def tournament(self, tournament_id: int) -> dict | None:
+        with self.lock:
+            row = self.db.execute(
+                "SELECT t.*, (SELECT COUNT(*) FROM entries WHERE tournament = t.id) AS registered"
+                " FROM tournaments t WHERE id = ?",
+                (tournament_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def due_tournaments(self, moment: datetime) -> list[dict]:
+        """Les tournois encore ouverts dont l'heure de départ est passée."""
+        with self.lock:
+            rows = self.db.execute("SELECT * FROM tournaments WHERE state = 'open' AND starts <= ? ORDER BY starts",
+                                   (stamp(moment),)).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_tournament(self, tournament_id: int, **fields):
+        if not fields or not set(fields) <= TOURNAMENT_FIELDS:
+            raise ValueError(f"Champs de tournoi inconnus : {sorted(set(fields) - TOURNAMENT_FIELDS)}")
+        columns = ", ".join(f"{key} = ?" for key in fields)
+        with self.lock:
+            self.db.execute(f"UPDATE tournaments SET {columns} WHERE id = ?", (*fields.values(), tournament_id))
+
+    def stop_running(self, keep=()):
+        """Un redémarrage perd les tournois en cours : ils sont notés annulés."""
+        keep = sorted(keep)
+        marks = ", ".join("?" for _ in keep)
+        with self.lock:
+            self.db.execute(f"UPDATE tournaments SET state = 'cancelled' WHERE state = 'running'"
+                            f" AND id NOT IN ({marks})", keep)
+
+    def tournament_filled(self) -> bool:
+        """Un tournoi s'est-il déjà rempli sans bots ?"""
+        with self.lock:
+            return self.db.execute("SELECT 1 FROM tournaments WHERE humans >= seats LIMIT 1").fetchone() is not None
+
+    def register(self, tournament_id: int, account_id: int):
+        with self.lock:
+            row = self.db.execute(
+                "SELECT state, starts, seats, (SELECT COUNT(*) FROM entries WHERE tournament = t.id) AS registered"
+                " FROM tournaments t WHERE id = ?",
+                (tournament_id,),
+            ).fetchone()
+            if row is None:
+                raise AccountError("Ce tournoi n'existe pas.")
+            if row["state"] != "open" or row["starts"] <= stamp(now()):
+                raise AccountError("Les inscriptions sont fermées.")
+            if self._registered(tournament_id, account_id):
+                return
+            if row["registered"] >= row["seats"]:
+                raise AccountError("Le tournoi est complet.")
+            self.db.execute("INSERT INTO entries (tournament, account, registered) VALUES (?, ?, ?)",
+                            (tournament_id, account_id, now().isoformat()))
+
+    def unregister(self, tournament_id: int, account_id: int):
+        with self.lock:
+            row = self.db.execute("SELECT state FROM tournaments WHERE id = ?", (tournament_id,)).fetchone()
+            if row is None or row["state"] != "open":
+                raise AccountError("Le tournoi a déjà commencé.")
+            self.db.execute("DELETE FROM entries WHERE tournament = ? AND account = ?", (tournament_id, account_id))
+
+    def registered(self, tournament_id: int, account_id: int) -> bool:
+        with self.lock:
+            return self._registered(tournament_id, account_id)
+
+    def entries(self, tournament_id: int) -> list[dict]:
+        """Les inscrits, dans l'ordre d'inscription, avec leur place une fois éliminés."""
+        with self.lock:
+            rows = self.db.execute(
+                "SELECT e.account, a.name, e.place FROM entries e JOIN accounts a ON a.id = e.account"
+                " WHERE e.tournament = ? ORDER BY e.registered, e.account",
+                (tournament_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def set_place(self, tournament_id: int, account_id: int, place: int):
+        with self.lock:
+            self.db.execute("UPDATE entries SET place = ? WHERE tournament = ? AND account = ?",
+                            (place, tournament_id, account_id))
+
     # ---------- Interne ----------
+
+    def _registered(self, tournament_id: int, account_id: int) -> bool:
+        return self.db.execute("SELECT 1 FROM entries WHERE tournament = ? AND account = ?",
+                               (tournament_id, account_id)).fetchone() is not None
 
     def _row_by_name(self, name):
         key = name_key(clean_name(name if isinstance(name, str) else ""))

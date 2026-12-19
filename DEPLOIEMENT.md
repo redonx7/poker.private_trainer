@@ -51,13 +51,13 @@ Le jeu tourne dans Docker, derrière [Caddy](https://caddyserver.com), qui obtie
 | Sauvegarder les comptes | `docker compose exec -T app python -m poker.backup > sauvegarde.db` |
 | Tout arrêter | `docker compose down` |
 
-**Une mise à jour efface les tables en cours**, car elles sont gardées en mémoire. Fais-la quand personne ne joue. Les comptes, eux, sont gardés.
+**Une mise à jour efface les tables en cours**, car elles sont gardées en mémoire. Un tournoi en cours est annulé, sans classement. Fais-la quand personne ne joue, et pas autour de 21 h 30, l'heure du tournoi. Les comptes et les inscriptions aux tournois, eux, sont gardés.
 
 **N'ajoute jamais `-v` à `docker compose down`** : cette option efface les volumes, donc tous les comptes.
 
 ## Les comptes et leurs sauvegardes
 
-Les comptes et le bilan des parties sont dans une base SQLite, un seul fichier rangé dans le volume Docker `poker_data`. Elle survit aux mises à jour et aux redémarrages, mais pas à une panne du disque : sauvegarde-la.
+Les comptes, le bilan des parties et les tournois (horaires, inscriptions, places) sont dans une base SQLite, un seul fichier rangé dans le volume Docker `poker_data`. Elle survit aux mises à jour et aux redémarrages, mais pas à une panne du disque : sauvegarde-la.
 
 **Sauvegarder**, sans arrêter le jeu, depuis le dossier `poker` :
 
@@ -97,8 +97,8 @@ Le jeu continue de tourner pendant la restauration. Un fichier qui n'est pas une
 
 - **Un seul processus.** Ne lance pas le jeu avec plusieurs workers : chaque processus aurait ses propres tables.
 - **Ne publie jamais le port 8000.** Le jeu fait confiance à l'adresse IP que Caddy lui transmet. S'il était joignable directement, n'importe qui pourrait se faire passer pour une autre adresse et contourner les freins anti-abus.
-- **Les freins anti-abus** sont réglés en haut de `poker/server.py`. Par adresse IP : 10 tables créées et 20 codes faux toutes les 10 minutes, 20 connexions ouvertes en même temps et 5 messages par seconde par connexion. Pour les comptes : 5 inscriptions par heure, 20 essais de connexion toutes les 10 minutes et 10 essais de code de secours par heure. Un même pseudo n'accepte que 10 essais ratés toutes les 10 minutes, d'où qu'ils viennent.
+- **Les freins anti-abus** sont réglés en haut de `poker/server.py`. Par adresse IP : 10 tables créées et 20 codes faux toutes les 10 minutes, 20 connexions ouvertes en même temps et 5 messages par seconde par connexion. Pour les comptes : 5 inscriptions par heure, 20 essais de connexion toutes les 10 minutes et 10 essais de code de secours par heure. Pour les tournois : 60 inscriptions ou annulations toutes les 10 minutes. Un même pseudo n'accepte que 10 essais ratés toutes les 10 minutes, d'où qu'ils viennent.
 - **Aucun journal d'accès** n'est gardé : ni Caddy ni le jeu n'enregistrent les adresses des joueurs.
-- **Ce que garde un compte :** le pseudo, le mot de passe et le code de secours hachés avec scrypt, la date de création, les sessions ouvertes et le bilan de chaque partie terminée. Aucune adresse e-mail. Chacun peut supprimer son compte depuis sa page, et tout est alors effacé.
+- **Ce que garde un compte :** le pseudo, le mot de passe et le code de secours hachés avec scrypt, la date de création, les sessions ouvertes, le bilan de chaque partie terminée et les inscriptions aux tournois, avec la place obtenue. Aucune adresse e-mail. Chacun peut supprimer son compte depuis sa page, et tout est alors effacé.
 - **Avant d'ouvrir le site au public**, ajoute une courte page de confidentialité qui dit ce qui est gardé, pourquoi et comment le supprimer. Fais-la relire : les comptes sont des données personnelles, même sans e-mail.
 - **Pour jouer en Wi-Fi local**, rien ne change : `python run.py` suffit, sans Docker.

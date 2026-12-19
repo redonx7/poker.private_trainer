@@ -17,7 +17,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .accounts import DB_PATH
+from .accounts import DB_PATH, SCHEMA
 
 TABLES = {"accounts", "sessions", "games"}
 
@@ -57,6 +57,7 @@ def restore(data: bytes, path=DB_PATH):
             target = sqlite3.connect(path, isolation_level=None)
             try:
                 source.backup(target)
+                target.executescript(SCHEMA)  # une sauvegarde plus ancienne reçoit les tables ajoutées depuis
                 target.execute("DELETE FROM sessions")
             finally:
                 target.close()

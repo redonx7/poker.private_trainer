@@ -51,7 +51,7 @@ def test_a_restore_replaces_the_base_while_it_is_open(live, tmp_path):
     with pytest.raises(AccountError):
         other.login("Ben", "secret-456")
     account, _ = other.login("Ana", "secret-123")
-    assert other.profile(account["id"])["stats"]["net"] == 900
+    assert other.profile(account["id"])["stats"]["sng_wins"] == 1  # sa partie est revenue avec la base
     assert other.session(ben_token) is None  # les sessions sont effacées : chacun se reconnecte
     other.close()
 
@@ -90,3 +90,21 @@ def test_the_command_line_explains_a_missing_base(tmp_path, capsys):
     assert backup.main(["--db", str(tmp_path / "absente.db")]) == 1
     assert "Aucune base" in capsys.readouterr().err
     assert not (tmp_path / "absente.db").exists()
+
+
+def test_an_older_backup_gets_the_tables_added_since(live, tmp_path):
+    database, path, _ = live
+    old = tmp_path / "ancienne.db"
+    db = sqlite3.connect(old)
+    db.executescript("""
+        CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE,
+            password TEXT NOT NULL, recovery TEXT NOT NULL, created TEXT NOT NULL);
+        CREATE TABLE sessions (token TEXT PRIMARY KEY, account INTEGER NOT NULL, created TEXT NOT NULL,
+            seen TEXT NOT NULL);
+        CREATE TABLE games (id INTEGER PRIMARY KEY, account INTEGER NOT NULL, played TEXT NOT NULL,
+            game TEXT NOT NULL, mode TEXT NOT NULL, hands INTEGER NOT NULL, net INTEGER NOT NULL,
+            place INTEGER, players INTEGER NOT NULL, accuracy INTEGER);
+    """)
+    db.close()
+    backup.restore(old.read_bytes(), path)
+    assert database.tournament_filled() is False  # la table des tournois existe à nouveau

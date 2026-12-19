@@ -112,6 +112,10 @@ class Member:
 
 
 class Room:
+    # Un joueur déconnecté qui laisse passer son tour est noté absent (les tournois le font) :
+    # ses tours suivants ne font plus attendre la table.
+    OFFLINE_AWAY = False
+
     def __init__(self, code: str, settings: dict | None = None, speed: float = 1):
         self.code = code
         self.speed = speed  # les tests accélèrent les délais
@@ -928,6 +932,8 @@ class Room:
                 member.timeouts += 1
                 if member.timeouts >= MAX_TIMEOUTS:
                     member.away = True
+            elif member and member.socket is None and not member.bot and self.OFFLINE_AWAY:
+                member.away = True  # il le reste jusqu'à son retour (voir connect)
             if member:
                 self._use_bank(member)
             legal = table.legal_actions(table.turn)

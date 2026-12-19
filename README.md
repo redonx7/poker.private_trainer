@@ -2,7 +2,7 @@
 
 > Nom provisoire. Application de poker privée et gratuite, avec une review de chaque partie inspirée des échecs en ligne.
 
-**Statut : V1 terminée, V2 commencée**, sur la branche locale `v1`. La V2 a pour l'instant l'entraîneur, la review détaillée, Blind Bluff, le 2 contre 2 et les comptes ; la V3 n'est pas commencée.
+**Statut : V1 terminée, V2 commencée**, sur la branche locale `v1`. La V2 a pour l'instant l'entraîneur, la review détaillée, Blind Bluff, le 2 contre 2, les comptes et les tournois ; la V3 n'est pas commencée.
 
 ## Lancer le jeu
 
@@ -27,7 +27,9 @@ Ouvre `http://localhost:8000`, crée une table et partage le lien. Les télépho
 
 **2 contre 2 :** dans le salon, choisis le jeu « 2 contre 2 », forme les équipes avec « Changer d'équipe » et complète avec des bots s'il manque du monde. Ses règles sont plus bas.
 
-**Comptes :** facultatifs, depuis « Se connecter ou créer un compte » en bas de l'accueil. Un pseudo et un mot de passe suffisent, sans adresse e-mail. Un code de secours, montré une seule fois à l'inscription, permet de changer un mot de passe oublié. Connecté, ton pseudo te suit sur tous tes appareils et ta page garde le bilan de tes parties : jetons gagnés ou perdus, sit and go gagnés, précision de la review. Une partie quittée en cours de route compte aussi. Tu peux supprimer ton compte depuis cette page : tout est effacé. La base est un seul fichier, `data/poker.db` (la variable `POKER_DB` en choisit un autre).
+**Comptes :** facultatifs, depuis « Se connecter ou créer un compte » en bas de l'accueil. Un pseudo et un mot de passe suffisent, sans adresse e-mail. Un code de secours, montré une seule fois à l'inscription, permet de changer un mot de passe oublié. Connecté, ton pseudo te suit sur tous tes appareils et ta page garde le bilan de tes parties : jetons gagnés ou perdus en partie libre, sit and go gagnés, places en tournoi, précision de la review. Une partie quittée en cours de route compte aussi. Tu peux supprimer ton compte depuis cette page : tout est effacé. La base est un seul fichier, `data/poker.db` (la variable `POKER_DB` en choisit un autre).
+
+**Tournois :** l'accueil montre le prochain, chaque soir à 21 h 30 (heure de Paris). Il faut un compte pour s'inscrire, jusqu'à l'heure du départ. Au départ, des bots prennent les places libres, puis chacun est envoyé à sa table. Sur la page du tournoi, tout le monde peut suivre le classement et regarder une table. Ses règles sont plus bas. Pour en essayer un sans attendre le soir, choisis l'heure du départ : `POKER_TOURNOIS=14:05 python run.py` (ou `14:05,14:30` pour deux).
 
 **Mettre le jeu en ligne :** suis [DEPLOIEMENT.md](DEPLOIEMENT.md) (Docker, HTTPS automatique avec Caddy).
 
@@ -58,12 +60,13 @@ python -m pytest
 | `poker/review.py` | Review : rejoue chaque main et note les cas clairs. Tous les seuils sont en haut du fichier |
 | `poker/trainer.py` | Entraîneur : situations tirées au hasard, notées par la review |
 | `poker/bots.py` | Stratégie et styles des bots ajoutés depuis l'interface |
-| `poker/accounts.py` | Comptes : inscription, connexion, code de secours, sessions, bilan des parties |
+| `poker/accounts.py` | Comptes : inscription, connexion, code de secours, sessions, bilan des parties, inscriptions aux tournois |
+| `poker/tournament.py` | Tournois : horaires, tables de 6, équilibrage, éliminations, classement |
 | `poker/backup.py` | Sauvegarde et restauration de la base des comptes, sans arrêter le jeu |
 | `poker/limits.py` | Compteurs des freins contre les abus |
 | `poker/server.py` | Serveur web, messages, comptes, freins contre les abus, en-têtes de sécurité |
 | `static/` | Interface (HTML, CSS, JavaScript) |
-| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff, du 2 contre 2, des comptes et des sauvegardes |
+| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff, du 2 contre 2, des comptes, des sauvegardes et des tournois |
 | `bots.py` | Bots externes, pour tester le réseau |
 | `Dockerfile`, `docker-compose.yml`, `deploy/` | Mise en ligne, voir [DEPLOIEMENT.md](DEPLOIEMENT.md) |
 
@@ -77,6 +80,8 @@ Commence par lire `cards.py`, puis `engine.py`.
 - La progression de l'entraîneur reste sur l'appareil, même avec un compte.
 - L'âge est déclaré par le joueur, sans vérification.
 - La limite de temps réglable et le choix des notifications ne sont pas faits. La pause est proposée après 2 heures.
+- Un tournoi en cours est perdu si le serveur s'arrête : au redémarrage, il est annulé, sans classement.
+- La review ne note pas encore les tournois.
 - La review ne note que les cas clairs. Les chances de gagner sont estimées par tirages au hasard, contre les mains que l'adversaire a probablement : ce sont des estimations.
 - En Wi-Fi local, la connexion n'est pas chiffrée. Sur Internet, passe par [DEPLOIEMENT.md](DEPLOIEMENT.md), qui active le HTTPS.
 
@@ -95,7 +100,7 @@ Commence par lire `cards.py`, puis `engine.py`.
 | Sit and go | 2 à 9 | Départ quand la table est pleine ou lancé par l'hôte, blinds qui montent (Hyper 3 min, Turbo 5 min, Normal 10 min par niveau), pas de recharge | V1 |
 | 2 contre 2 | 4 | Cartes de l'allié visibles, tapis commun, 5 meilleures cartes parmi 9 | V2 |
 | Blind Bluff (nom provisoire) | 2 à 6 | Deux cartes : une que tu es seul à voir, une que tous voient sauf toi | V2 |
-| Tournois | Plusieurs tables | Un par jour à 21 h 30, puis 3 (13 h, 18 h et 21 h 30) une fois le premier rempli sans bots | V2 |
+| Tournois | 18, tables de 6 | Gratuits, sans lot, avec un compte. Un par jour à 21 h 30, puis 3 (13 h, 18 h et 21 h 30) une fois le premier rempli sans bots | V2 |
 
 ### Blind Bluff
 
@@ -119,6 +124,21 @@ Ces règles sont des choix, faciles à changer dans `poker/duo.py` et `poker/roo
 - L'autre allié peut conseiller : se coucher, checker, suivre ou relancer. Seule son équipe voit le conseil. Un bot allié donne son avis de lui-même.
 - Il faut 4 joueurs pour commencer. En partie libre, si quelqu'un part, son allié continue seul avec les 4 cartes, et un nouveau venu peut reprendre la place libre. En sit and go, une équipe abandonne quand ses deux joueurs sont partis. À la revanche, un bot remplace celui qui est parti.
 - La review ne note pas le 2 contre 2 : ses repères viennent du Hold'em à 2 cartes.
+
+### Tournois
+
+Ces règles sont des choix, faciles à changer en haut de `poker/tournament.py` :
+
+- 18 places, gratuites et sans lot. On s'inscrit avec un compte jusqu'à l'heure du départ, et on peut annuler avant. Sans aucun inscrit, le tournoi est annulé.
+- Un tournoi par jour à 21 h 30, heure de Paris. Dès qu'un tournoi s'est rempli sans bots, il y en a trois : 13 h, 18 h et 21 h 30.
+- Au départ, des bots prennent les places libres. Tout le monde est réparti au hasard sur 3 tables de 6, avec 1 500 jetons.
+- Une seule horloge pour toutes les tables : niveaux de 5 minutes, sur la structure du sit and go Turbo (ante payé par la grosse blind à partir du niveau 7).
+- Absent au départ ou déconnecté, ta place t'attend : tes mains sont passées (check quand c'est gratuit, sinon couché) jusqu'à ton retour.
+- Quitter sa table, c'est abandonner : tu prends la place du moment.
+- Sans jetons, tu es éliminé. Sortis pendant la même main, le plus gros tapis de départ finit devant. Tu peux regarder la suite depuis ta table ; si elle est cassée, tu reviens à la page du tournoi.
+- Avant chaque main, une table qui a 2 joueurs de plus qu'une autre lui envoie celui qui paierait la prochaine grosse blind. Un joueur qui vient d'arriver joue au moins une main avant de repartir, sauf s'il n'y a personne d'autre. Quand les joueurs tiennent sur une table de moins, la moins remplie est cassée.
+- Quand il ne reste que des bots en course, le tournoi s'arrête : ils sont classés selon leurs jetons.
+- Ta place compte dans le bilan de ton compte. La review ne note pas encore les tournois.
 
 ## Roadmap
 
@@ -203,7 +223,7 @@ Sans abonnement pour l'instant.
 - [ ] Niveaux et surnoms
 - [x] 2 contre 2 : équipes face à face, tapis commun, un allié décide, l'autre conseille
 - [x] Blind Bluff : de 2 à 6 joueurs, un seul tour de mise, bots compris
-- [ ] Tournois
+- [x] Tournois : un par jour, tables de 6 équilibrées, inscription avec un compte, page de suivi, place gardée dans le bilan
 - [ ] Saisons
 
 ## Technique
