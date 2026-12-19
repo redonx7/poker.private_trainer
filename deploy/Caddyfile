@@ -1,0 +1,17 @@
+# Caddy obtient et renouvelle le certificat HTTPS tout seul.
+{$DOMAIN} {
+	encode zstd gzip
+
+	# Le jeu n'attend que de petites requêtes.
+	request_body {
+		max_size 16KB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	# Les WebSockets passent aussi par ici, sans réglage de plus.
+	reverse_proxy app:8000
+}

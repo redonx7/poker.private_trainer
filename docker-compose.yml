@@ -1,0 +1,28 @@
+# Le jeu et Caddy, qui obtient tout seul le certificat HTTPS.
+# Usage : écris DOMAIN=poker.exemple.fr dans un fichier .env, puis
+#   docker compose up -d --build
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    # Aucun port publié : seul Caddy parle au jeu.
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?Indique ton nom de domaine dans le fichier .env, par exemple DOMAIN=poker.exemple.fr}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
