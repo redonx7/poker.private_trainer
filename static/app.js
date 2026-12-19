@@ -1263,6 +1263,86 @@ setInterval(() => {
   }
 }, 30_000);
 
+// ---------- Review ----------
+
+const RATINGS = {
+  brilliant: ["Brillant", "!!"],
+  best: ["Meilleur", "★"],
+  great: ["Très bon", "✓"],
+  good: ["Bon", "✓"],
+  inaccuracy: ["Imprécision", "?!"],
+  mistake: ["Erreur", "?"],
+  blunder: ["Gaffe", "??"],
+};
+
+function badge(rating, label = RATINGS[rating][0]) {
+  return h("span", { class: `badge r-${rating}` }, h("b", { "aria-hidden": "true" }, RATINGS[rating][1]), label);
+}
+
+const minis = (cards) => h("span", { class: "minis" }, cards.map((c) => card(c, "mini")));
+
+function situation(item) {
+  return h("p", { class: "small muted situation" },
+    `Main ${item.hand} · ${STREETS[item.street]} · `, minis(item.cards), item.board.length > 0 && [" · ", minis(item.board)]);
+}
+
+function decisionCard(heading, item) {
+  return h("article", { class: `decision r-${item.rating}` },
+    h("header", {}, h("span", { class: "small muted" }, heading), badge(item.rating)),
+    h("h3", {}, item.title),
+    situation(item),
+    h("p", {}, `${item.action}. ${item.text}`),
+    item.advice && h("p", { class: "advice" }, item.advice));
+}
+
+function keyMoment(key) {
+  return h("article", { class: "decision key" },
+    h("header", {}, h("span", { class: "small muted" }, "Ton moment clé"), h("strong", { class: key.net > 0 ? "up" : "down" }, signed(key.net))),
+    h("h3", {}, `Main ${key.hand}`),
+    h("p", { class: "small muted situation" }, "Tes cartes ", minis(key.cards), key.board.length > 0 && [" · Tableau ", minis(key.board)]),
+    h("p", {}, key.text));
+}
+
+function reviewSection() {
+  if (state.spectator) return null;
+  const { review } = state;
+  if (!review) {
+    return h("section", { class: "stack review" }, h("h2", {}, "Ta review"),
+      h("p", { class: "muted" }, state.reviewing ? "Ta review se prépare…" : "Pas de review pour cette partie."));
+  }
+  const { counts } = review;
+  const tally = [
+    ["brilliant", counts.brilliant], ["best", counts.best], ["good", counts.great + counts.good, "Très bon / Bon"],
+    ["inaccuracy", counts.inaccuracy], ["mistake", counts.mistake], ["blunder", counts.blunder],
+  ];
+  const noted = `${review.rated} ${review.rated > 1 ? "décisions notées" : "décision notée"} sur ${review.decisions}`;
+  return h("section", { class: "stack review" },
+    h("h2", {}, "Ta review"),
+    h("p", { class: "small muted" }, `${noted}. Seuls les cas clairs sont notés, et la review juge la décision, jamais le résultat.`),
+    review.key && keyMoment(review.key),
+    review.best && decisionCard("Ton meilleur coup", review.best),
+    review.mistake && decisionCard("Une erreur à travailler", review.mistake),
+    !review.best && !review.mistake && h("p", { class: "muted" }, "Aucun cas clair à noter dans cette partie."),
+    h("ul", { class: "tally", "aria-label": "Tes notes" }, tally.map(([rating, count, label]) =>
+      h("li", {}, badge(rating, label), h("strong", {}, count)))),
+    review.details.length > 0 && h("button", { onclick: showReviewDetails }, "Voir toutes les décisions notées"));
+}
+
+function showReviewDetails() {
+  const { review } = state;
+  const dialog = h("dialog", { class: "wide", "aria-label": "Décisions notées", onclose: () => dialog.remove() },
+    h("div", { class: "dialog-head" },
+      h("h2", {}, "Décisions notées"),
+      h("button", { class: "icon", "aria-label": "Fermer", onclick: () => dialog.close() }, icon("close"))),
+    h("div", { class: "history" }, review.details.map((item) => h("article", { class: "hand" },
+      h("header", {}, h("h3", {}, item.title), badge(item.rating)),
+      situation(item),
+      h("p", {}, `${item.action}. ${item.text}`),
+      item.advice && h("p", { class: "advice small" }, item.advice)))));
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
 // ---------- Résumé de soirée ----------
 
 const formatDate = (when) => new Date(when).toLocaleString("fr-FR", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
@@ -1349,6 +1429,7 @@ function showSummary() {
       h("h1", {}, sng ? "Fin du sit and go" : "Résumé de la soirée"),
       h("p", { class: "muted" }, headline)),
     rankingTable(summary),
+    reviewSection(),
     h("dl", { class: "facts" }, summaryFacts().map(([title, text]) => h("div", {}, h("dt", {}, title), h("dd", {}, text)))),
     h("button", { onclick: () => share(summaryText()) }, "Partager le résumé"),
     isHost

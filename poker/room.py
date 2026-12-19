@@ -1,13 +1,14 @@
 """Une table privée : joueurs connectés, minuteur, fin de partie et revanche."""
 
 import asyncio
+import logging
 import random
 import secrets
 import time
 import unicodedata
 from datetime import datetime
 
-from . import bots
+from . import bots, review
 from .engine import MAX_PLAYERS, PokerError, Table
 from .structure import LEVELS, BlindClock
 
@@ -114,6 +115,8 @@ class Room:
         self._deadline = 0.0
         self._host_timer: asyncio.Task | None = None
         self._bank = None  # (turn_id, début) quand le joueur puise dans sa réserve
+        self.reviews: dict[str, dict] = {}  # pid -> review de la partie terminée
+        self._review_task: asyncio.Task | None = None
 
     # ---------- Réglages ----------
 
@@ -431,6 +434,38 @@ class Room:
         self.summary["mode"] = self.settings["mode"]
         if self.sng:
             self.summary["ranking"] = self._standings()
+        self._start_reviews()
+
+    # ---------- Review ----------
+
+    def _start_reviews(self):
+        """Prépare la review de chaque humain, hors de la boucle principale."""
+        records = list(self.table.records)
+        heroes = [pid for pid, m in self.members.items() if not m.bot]
+        self.reviews = {}
+        if self._review_task:
+            self._review_task.cancel()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self.reviews = review.review_players(records, heroes)
+            return
+        self._review_task = loop.create_task(self._compute_reviews(records, heroes))
+
+    async def _compute_reviews(self, records, heroes):
+        try:
+            reviews = await asyncio.to_thread(review.review_players, records, heroes)
+        except Exception:
+            logging.exception("La review de la table %s a échoué", self.code)
+            reviews = {}
+        if self.state == "ended":
+            self.reviews = reviews
+            self._review_task = None
+            await self.update()
+
+    @property
+    def reviewing(self) -> bool:
+        return self._review_task is not None and not self._review_task.done()
 
     def _rematch(self):
         if self._connected() < 2:
@@ -447,6 +482,10 @@ class Room:
         self.summary = None
         self.next_date = None
         self._timer_key = None
+        self.reviews = {}
+        if self._review_task:
+            self._review_task.cancel()
+            self._review_task = None
         self._start_playing()
 
     def _connected(self) -> int:
@@ -702,6 +741,8 @@ class Room:
             "level": self._level_view(),
             "alive": len(self._alive()) if self.sng and self.state == "playing" else None,
             "fresh_stack": self._fresh_stack(),
+            "review": self.reviews.get(member.pid) if self.state == "ended" else None,
+            "reviewing": self.state == "ended" and self.reviewing,
             "table": table,
             "summary": self.summary,
             "next_date": self.next_date
@@ -714,6 +755,6 @@ class Room:
         }
 
     def close(self):
-        for task in (self._timer, self._host_timer):
+        for task in (self._timer, self._host_timer, self._review_task):
             if task:
                 task.cancel()

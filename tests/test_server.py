@@ -560,3 +560,54 @@ def test_spectator_through_the_server(client):
             fan.send_json({"code": code, "token": token})
             assert fan.receive_json()["token"] == token
             assert read_until(fan, lambda d: d["type"] == "state")["spectator"]
+
+
+def test_each_player_gets_a_private_review_at_the_end():
+    async def run():
+        room = Room("ABCDEF", speed=0.01)
+        a, b = room.join("A"), room.join("B")
+        sockets = [FakeSocket(), FakeSocket()]
+        for member, socket in zip((a, b), sockets):
+            await room.connect(member, socket)
+        await room.handle(a, {"type": "add_bot"})
+        await room.handle(a, {"type": "start"})
+        fan_socket = FakeSocket()
+        for _ in range(3):  # quelques mains, puis l'hôte arrête
+            hand = room.table.hand_no
+            for _ in range(200):
+                if room.table.hand_no != hand or room.state != "playing":
+                    break
+                turn = room.table.turn
+                if turn in (a.pid, b.pid):
+                    legal = room.table.legal_actions(turn)
+                    await room.handle(room.members[turn], {"type": "action", "turn_id": room.turn_id,
+                                                           "action": "check" if legal["check"] else "call"})
+                else:
+                    await asyncio.sleep(0.02)
+        await room.handle(a, {"type": "end"})
+        for _ in range(300):
+            if room.state == "ended":
+                break
+            turn = room.table.turn
+            if turn in (a.pid, b.pid):
+                legal = room.table.legal_actions(turn)
+                await room.handle(room.members[turn], {"type": "action", "turn_id": room.turn_id,
+                                                       "action": "check" if legal["check"] else "call"})
+            else:
+                await asyncio.sleep(0.02)
+        assert room.state == "ended"
+        fan = room.join("Fan")
+        await room.connect(fan, fan_socket)
+        for _ in range(200):
+            if not room.reviewing:
+                break
+            await asyncio.sleep(0.01)
+        mine, theirs = room.view(a)["review"], room.view(b)["review"]
+        assert mine and theirs and mine is not theirs
+        assert mine["decisions"] > 0 and set(mine["counts"]) >= {"best", "blunder"}
+        bot = next(pid for pid, m in room.members.items() if m.bot)
+        assert bot not in room.reviews and room.view(fan)["review"] is None
+        assert sockets[0].last["review"] == mine  # envoyée dès qu'elle est prête
+        room.close()
+
+    asyncio.run(run())

@@ -575,6 +575,44 @@ input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--accent);
 .pre button { min-height: 50px; padding: 0 6px; border-style: dashed; background: transparent; color: var(--muted); font-size: .9rem; }
 .pre button.picked { border-style: solid; border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 
+/* ---------- Review ---------- */
+
+.r-brilliant { --r: #4fd1c5; }
+.r-best { --r: #7bc96f; }
+.r-great, .r-good { --r: #a9c7a2; }
+.r-inaccuracy { --r: #e8c547; }
+.r-mistake { --r: #f0954a; }
+.r-blunder { --r: #ef6a5a; }
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--r) 16%, transparent);
+  color: var(--r);
+  font-size: .78rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.badge b { font-weight: 800; letter-spacing: -.04em; }
+.decision {
+  display: grid;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--r, var(--line)) 40%, var(--line));
+  border-radius: 14px;
+  background: var(--bg-2);
+}
+.decision header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.decision h3 { font: 600 1.1rem/1.2 var(--serif); }
+.situation { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.advice { padding-left: 10px; border-left: 2px solid var(--accent); }
+.tally { list-style: none; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 18px; }
+.tally li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.down { color: var(--danger); }
+.history .hand header { justify-content: space-between; }
+
 /* ---------- Fenêtres ---------- */
 
 dialog {
