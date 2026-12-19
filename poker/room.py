@@ -26,6 +26,10 @@ RUNOUT_TIME_PER_CARD = 0.9  # secondes par carte du tableau après un tapis
 TIME_BANK = 30  # secondes au départ
 TIME_BANK_REFILL = 5  # secondes ajoutées toutes les 10 mains
 TIME_BANK_MAX = 60
+MAX_SPECTATORS = 20
+# Les réactions possibles : une liste fermée, donc rien à modérer.
+EMOTES = ("clap", "laugh", "wow", "ouch", "fire", "think", "cool", "luck")
+EMOTE_GAP = 3  # secondes entre deux réactions d'un même joueur
 
 # Les réglages que l'hôte peut choisir. La première valeur est celle par défaut.
 SETTINGS = {
@@ -68,15 +72,17 @@ def check_settings(changes: dict, current: dict | None = None) -> dict:
 class Member:
     """Le lien entre une personne (son téléphone) et son joueur."""
 
-    def __init__(self, pid: str, name: str, bot: bool = False):
+    def __init__(self, pid: str, name: str, bot: bool = False, spectator: bool = False):
         self.pid = pid
         self.name = name
         self.bot = bot  # joué par le serveur, sans téléphone
+        self.spectator = spectator  # regarde la table sans y être assis
         self.token = secrets.token_urlsafe(24)  # secret, sert à se reconnecter
         self.socket = None
         self.away = False
         self.timeouts = 0
         self.bank = TIME_BANK  # réserve de temps, en secondes
+        self.last_emote = -EMOTE_GAP
 
     @property
     def present(self) -> bool:
@@ -96,6 +102,7 @@ class Room:
         self.clock = self._new_clock()
         self.places = {}  # sit and go : pid -> place et bilan des joueurs éliminés
         self.members: dict[str, Member] = {}
+        self.spectators: dict[str, Member] = {}  # ils voient seulement ce qui est public
         self.host: str | None = None
         self.state = "lobby"  # lobby, playing, ended
         self.ending = False  # la partie s'arrête après la main en cours
@@ -146,26 +153,64 @@ class Room:
     # ---------- Arrivées et départs ----------
 
     def join(self, name: str, bot: bool = False) -> Member:
+        """Assied un nouveau joueur, ou le fait regarder si aucune place n'est libre."""
         name = clean_name(name)
         if not name:
             raise PokerError("Choisis un pseudo.")
-        if self.sng and self.state == "playing":
-            raise PokerError("Le sit and go a déjà commencé.")
-        taken = {m.name.lower() for m in self.members.values()}
+        taken = {m.name.lower() for m in (*self.members.values(), *self.spectators.values())}
         base, number = name[:12], 2
         while name.lower() in taken:
             name = f"{base} {number}"
             number += 1
-        if len(self.members) >= MAX_PLAYERS:
-            raise PokerError("La table est complète.")
         member = Member(secrets.token_hex(4), name, bot)
-        player = self.table.add_player(member.pid, name)
+        if self._seats_closed():
+            if bot:
+                raise PokerError("Pas de place libre à la table.")
+            self._watch(member)
+        else:
+            self._seat(member)
+        return member
+
+    def _seats_closed(self) -> bool:
+        """Plus de place : table pleine, ou sit and go déjà lancé."""
+        full = len(self.members) >= MAX_PLAYERS or len(self.table.players) >= MAX_PLAYERS
+        return full or (self.sng and self.state == "playing")
+
+    def _seat(self, member: Member):
+        player = self.table.add_player(member.pid, member.name)
         if self.state == "playing" and self.rising:
             player.stack = player.received = self._fresh_stack()
+        member.spectator = False
         self.members[member.pid] = member
-        if self.host is None and not bot:
+        if self.host is None and not member.bot:
             self.host = member.pid
-        return member
+
+    def _watch(self, member: Member):
+        if len(self.spectators) >= MAX_SPECTATORS:
+            # On fait de la place en oubliant les spectateurs partis.
+            for pid in [pid for pid, s in self.spectators.items() if s.socket is None]:
+                del self.spectators[pid]
+        if len(self.spectators) >= MAX_SPECTATORS:
+            raise PokerError("La table est complète, même pour regarder.")
+        member.spectator = True
+        self.spectators[member.pid] = member
+
+    def sit(self, member: Member):
+        """Un spectateur prend une place libre."""
+        if not member.spectator:
+            raise PokerError("Tu es déjà assis.")
+        if self._seats_closed():
+            raise PokerError("Pas de place libre pour l'instant.")
+        self._seat(member)
+        del self.spectators[member.pid]
+
+    def has(self, member: Member) -> bool:
+        return member.pid in self.members or member.pid in self.spectators
+
+    def _sockets(self) -> list[Member]:
+        """Tous ceux qui ont l'app ouverte : joueurs et spectateurs."""
+        everyone = (*self.members.values(), *self.spectators.values())
+        return [m for m in everyone if m.socket]
 
     def add_bot(self) -> Member:
         taken = {m.name for m in self.members.values()}
@@ -184,7 +229,7 @@ class Room:
     def find_by_token(self, token) -> Member | None:
         if not isinstance(token, str) or not token.isascii():
             return None
-        for member in self.members.values():
+        for member in (*self.members.values(), *self.spectators.values()):
             if not member.bot and secrets.compare_digest(member.token, token):
                 return member
         return None
@@ -205,7 +250,7 @@ class Room:
         if member.socket is not socket:
             return  # une connexion plus récente a pris la place
         member.socket = None
-        if not any(m.socket for m in self.members.values()):
+        if not self._sockets():
             self.empty_since = time.monotonic()
         if member.pid == self.host:
             if self._host_timer:
@@ -229,6 +274,11 @@ class Room:
             self.host = humans[0] if humans else None
 
     def leave(self, member: Member):
+        if member.spectator:
+            self.spectators.pop(member.pid, None)
+            if not self._sockets():
+                self.empty_since = time.monotonic()
+            return
         if self.sng and self.state == "playing" and member.pid not in self.places:
             # Quitter un sit and go, c'est abandonner : on prend la place actuelle.
             player = self.table.players[member.pid]
@@ -241,13 +291,22 @@ class Room:
             self.next_date["votes"].pop(member.pid, None)
         if self.host == member.pid:
             self._choose_host()
-        if not any(m.socket for m in self.members.values()):
+        if not self._sockets():
             self.empty_since = time.monotonic()
 
     # ---------- Messages des joueurs ----------
 
     async def handle(self, member: Member, message: dict):
         kind = message.get("type")
+        if member.spectator:
+            if kind != "sit":
+                raise PokerError("Tu regardes la partie : assieds-toi pour jouer.")
+            self.sit(member)
+            await self.update()
+            return
+        if kind == "emote":
+            await self._emote(member, message.get("emote"))
+            return
         if kind == "action":
             self._check_turn(message)
             self.table.act(member.pid, message.get("action"), message.get("amount", 0))
@@ -301,6 +360,16 @@ class Room:
         else:
             raise PokerError("Message inconnu.")
         await self.update()
+
+    async def _emote(self, member: Member, emote):
+        if emote not in EMOTES:
+            raise PokerError("Cette réaction n'existe pas.")
+        now = time.monotonic()
+        if now - member.last_emote < EMOTE_GAP * self.speed:
+            raise PokerError("Une réaction toutes les 3 secondes, pas plus.")
+        member.last_emote = now
+        event = {"type": "emote", "pid": member.pid, "emote": emote}
+        await asyncio.gather(*(self.send(m, event) for m in self._sockets()))
 
     def _host_only(self, member: Member):
         if member.pid != self.host:
@@ -562,8 +631,7 @@ class Room:
         else:
             self.clock.stop()
         self._schedule()
-        connected = [m for m in self.members.values() if m.socket]
-        await asyncio.gather(*(self.send(m, self.view(m)) for m in connected))
+        await asyncio.gather(*(self.send(m, self.view(m)) for m in self._sockets()))
 
     def _paused(self) -> bool:
         return (
@@ -627,6 +695,9 @@ class Room:
             "time_total": round(turn.bank) if banking else self.turn_time,
             "banking": banking,
             "bank": int(member.bank),
+            "spectator": member.spectator,
+            "spectators": len([s for s in self.spectators.values() if s.socket]),
+            "can_sit": member.spectator and not self._seats_closed(),
             "paused": self._paused(),
             "level": self._level_view(),
             "alive": len(self._alive()) if self.sng and self.state == "playing" else None,

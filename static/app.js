@@ -21,6 +21,21 @@ const SEATS = {
   8: [[11, 78], [11, 55], [11, 31], [30, 9], [70, 9], [89, 31], [89, 55], [89, 78]],
 };
 const MY_BET = [50, 70];
+const BOTTOM_SEAT = [50, 86]; // pour un spectateur, un joueur prend la place du bas
+
+// Les réactions : une liste fermée, la même que sur le serveur.
+const EMOTES = {
+  clap: ["👏", "Bravo"],
+  laugh: ["😂", "Mort de rire"],
+  wow: ["😮", "Waouh"],
+  ouch: ["😬", "Aïe"],
+  fire: ["🔥", "En feu"],
+  think: ["🤔", "Hmm"],
+  cool: ["😎", "Tranquille"],
+  luck: ["🍀", "Bonne chance"],
+};
+const EMOTE_TIME = 2600; // ms d'affichage d'une bulle
+const EMOTE_GAP = 3000; // ms entre deux réactions, comme sur le serveur
 
 let socket = null;
 let state = null;
@@ -77,8 +92,9 @@ const ICONS = {
   menu: "M4 7h16M4 12h16M4 17h16",
   history: "M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01",
   close: "M6 6l12 12M18 6L6 18",
+  eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z",
 };
-const icon = (name) => svg("svg", { viewBox: "0 0 24 24", width: 22, height: 22, "aria-hidden": "true", class: "icon-svg" }, svg("path", { d: ICONS[name] }));
+const icon = (name, size = 22) => svg("svg", { viewBox: "0 0 24 24", width: size, height: size, "aria-hidden": "true", class: "icon-svg" }, svg("path", { d: ICONS[name] }));
 
 const number = (value) => value.toLocaleString("fr-FR");
 const signed = (value) => (value > 0 ? "+" : "") + number(value);
@@ -106,6 +122,7 @@ const prefs = {
   get vibrate() { return store.get("vibrate") !== "off"; },
   get fourColors() { return store.get("colors") === "4"; },
   get pauseAfter() { const value = store.get("pause"); return value === null ? 120 : Number(value) || 0; },
+  get emotes() { return store.get("emotes") !== "off"; },
 };
 
 function applyPrefs() {
@@ -176,6 +193,8 @@ function connect(extra = {}) {
       turnDeadline = Date.now() + data.time_left * 1000;
       react(previous, data);
       render();
+    } else if (data.type === "emote") {
+      showEmote(data);
     } else if (data.type === "error") {
       autoTurn = null;
       toast(data.message);
@@ -385,9 +404,12 @@ function showLobby() {
             : h("span", { class: "small muted" }, status(p))))),
       isHost && state.table.players.length < 9 && h("button", { onclick: () => send({ type: "add_bot" }) }, "Ajouter un bot")),
     isHost ? settingsPanel() : h("p", { class: "small muted" }, `${sng ? "Sit and go" : "Partie libre"} : ${settingsText(state.settings)}`),
-    isHost
+    state.spectator && [
+      h("p", { class: "muted" }, state.can_sit ? "Une place s'est libérée." : "La table est complète : tu regardes en attendant une place."),
+      h("button", { class: "main", disabled: !state.can_sit, onclick: () => send({ type: "sit" }) }, "S'asseoir")],
+    !state.spectator && (isHost
       ? h("button", { class: "main", disabled: ready < 2, onclick: () => send({ type: "start" }) }, ready < 2 ? "Il manque un joueur" : sng ? "Lancer le sit and go" : "Commencer la partie")
-      : h("p", { class: "muted" }, "L'hôte va lancer la partie."),
+      : h("p", { class: "muted" }, "L'hôte va lancer la partie.")),
     h("button", { class: "plain danger", onclick: leave }, "Quitter la table")));
 }
 
@@ -642,6 +664,74 @@ function payWinners(table, instant) {
   else sounds.chips(0.1);
 }
 
+// ---------- Réactions ----------
+
+const bubbles = new Map(); // pid -> { emote, at } : la dernière réaction de chaque joueur
+let emoteMenu = false;
+let emoteReadyAt = 0;
+
+// La bulle d'un joueur. Recréée à chaque affichage, elle reprend son animation où elle en était.
+function bubble(pid) {
+  const shown = bubbles.get(pid);
+  if (!shown) return null;
+  const age = Date.now() - shown.at;
+  if (age >= EMOTE_TIME) {
+    bubbles.delete(pid);
+    return null;
+  }
+  const [glyph, label] = EMOTES[shown.emote];
+  return h("span", { class: "bubble", role: "img", "aria-label": label, style: `animation-delay:-${age}ms` }, glyph);
+}
+
+function showEmote({ pid, emote }) {
+  if (!EMOTES[emote] || !state) return;
+  if (pid !== state.me && !prefs.emotes) return;
+  bubbles.set(pid, { emote, at: Date.now() });
+  sounds.emote();
+  // Sans tout réafficher : un clic en cours ne doit pas se perdre.
+  const avatarBox = document.querySelector(`[data-player="${pid}"] .avatar`);
+  if (avatarBox) {
+    avatarBox.querySelector(".bubble")?.remove();
+    avatarBox.append(bubble(pid));
+  }
+}
+
+function sendEmote(emote) {
+  emoteMenu = false;
+  emoteReadyAt = Date.now() + EMOTE_GAP;
+  send({ type: "emote", emote });
+  document.querySelector(".emote-menu")?.remove();
+  const toggle = document.querySelector(".emote-toggle");
+  if (toggle) toggle.disabled = true;
+  setTimeout(() => {
+    const current = document.querySelector(".emote-toggle");
+    if (current) current.disabled = false;
+  }, EMOTE_GAP);
+}
+
+function emotePicker() {
+  return h("div", { class: "emotes" },
+    emoteMenu && h("div", { class: "emote-menu", role: "menu", "aria-label": "Réactions" },
+      Object.entries(EMOTES).map(([key, [glyph, label]]) =>
+        h("button", { role: "menuitem", "aria-label": label, title: label, onclick: () => sendEmote(key) }, glyph))),
+    h("button", {
+      class: "emote-toggle",
+      "aria-label": "Envoyer une réaction",
+      "aria-expanded": String(emoteMenu),
+      disabled: Date.now() < emoteReadyAt,
+      onclick: () => { emoteMenu = !emoteMenu; render(); },
+    }, "🙂"));
+}
+
+// Toucher ailleurs ferme le choix des réactions, sans tout réafficher.
+document.addEventListener("pointerdown", (event) => {
+  if (emoteMenu && !event.target.closest(".emotes")) {
+    emoteMenu = false;
+    document.querySelector(".emote-menu")?.remove();
+    document.querySelector(".emote-toggle")?.setAttribute("aria-expanded", "false");
+  }
+});
+
 // ---------- Table ----------
 
 const showResult = () => state.table.phase === "showdown" && !settling;
@@ -724,6 +814,7 @@ function seatClass(player) {
 
 function betSpot([x, y]) {
   if (y < 20) return [x, y + 15]; // en haut : sous le joueur
+  if (y > 80) return [x, y - 16]; // en bas : au-dessus du joueur
   return [x < 50 ? x + 17 : x - 17, y]; // sur les côtés : vers le centre
 }
 
@@ -736,13 +827,13 @@ function betView(player, [x, y]) {
 function seat(player, spot, dealt) {
   if (!spot) return null;
   const [x, y] = spot;
-  const side = y < 20 ? "top" : x < 50 ? "left" : "right";
+  const side = y < 20 ? "top" : y > 80 ? "bottom" : x < 50 ? "left" : "right";
   const playing = player.in_hand && !player.folded;
   const cards = playing ? (player.cards || [null, null]).map((c, i) => dealt(c, player.pid, i)) : [];
   return [
     h("div", { class: `seat side-${side} ${seatClass(player)}`, style: `left:${x}%;top:${y}%`, "data-player": player.pid },
       h("div", { class: `cards${player.cards ? " shown" : ""}` }, cards),
-      avatar(player, state.table.turn === player.pid && ring()),
+      avatar(player, [state.table.turn === player.pid && ring(), bubble(player.pid)]),
       h("div", { class: "plate" },
         h("div", { class: "name" }, player.name),
         h("div", { class: "stack-size" }, stackText(player))),
@@ -760,7 +851,7 @@ function mySeat(me, dealt) {
   return h("section", { class: `me ${seatClass(me)}`, "aria-label": "Ton jeu", "data-player": me.pid },
     h("div", { class: "cards" }, cards),
     h("div", { class: "plate" },
-      avatar(me, table.turn === me.pid && ring()),
+      avatar(me, [table.turn === me.pid && ring(), bubble(me.pid)]),
       h("div", { class: "who" }, h("div", { class: "name" }, me.name), h("div", { class: "stack-size" }, stackText(me))),
       me.seat === table.button && h("div", { class: "dealer", title: "Tu as le bouton" }, "D")),
     h("div", { class: `tag ${live ? "" : tagClass(me)}` }, hand));
@@ -791,8 +882,15 @@ function bestCards() {
 
 function showGame() {
   const { table } = state;
-  const me = table.players.find((p) => p.pid === state.me);
-  const others = [...table.players.filter((p) => p.seat > me.seat), ...table.players.filter((p) => p.seat < me.seat)];
+  const me = state.spectator ? null : table.players.find((p) => p.pid === state.me);
+  let others;
+  let bottom = null;
+  if (me) {
+    others = [...table.players.filter((p) => p.seat > me.seat), ...table.players.filter((p) => p.seat < me.seat)];
+  } else {
+    // Un spectateur voit tout le monde : le premier joueur prend la place du bas.
+    [bottom, ...others] = [...table.players].sort((a, b) => a.seat - b.seat);
+  }
   const places = SEATS[others.length] || [];
   const instant = freshView || reducedMotion;
   const before = captureBets();
@@ -814,15 +912,18 @@ function showGame() {
     topBar(),
     h("section", { class: "arena", "aria-label": "Table" },
       h("div", { class: "rail" }, h("div", { class: "felt" }, h("span", { class: "brand" }, "Poker entre amis"))),
+      state.spectators > 0 && h("span", { class: "watchers", role: "img", "aria-label": plural(state.spectators, "spectateur") }, icon("eye", 16), state.spectators),
       h("div", { class: "center" },
         h("div", { class: "deck", "aria-hidden": "true" }),
         potView(),
         h("div", { class: "board cards" }, board),
         centerMessage()),
       others.map((p, index) => seat(p, places[index], dealt)),
-      betView(me, MY_BET),
-      mySeat(me, dealt)),
-    h("section", { class: "controls", "aria-label": "Actions" }, controls(me))));
+      bottom && seat(bottom, BOTTOM_SEAT, dealt),
+      me && betView(me, MY_BET),
+      me && mySeat(me, dealt),
+      me && emotePicker()),
+    h("section", { class: "controls", "aria-label": "Actions" }, me ? controls(me) : watchControls())));
   playDeals(moving);
   moveChips(before, table, instant);
   payWinners(table, instant);
@@ -893,6 +994,21 @@ function controls(me) {
     return h("p", { class: "wait muted" }, "Action envoyée…");
   }
   return actionPanel(me, legal);
+}
+
+// Un spectateur peut seulement s'asseoir, si une place est libre, ou partir.
+function watchControls() {
+  const sng = state.settings.mode === "sng";
+  let text = "La table est complète : tu regardes la partie.";
+  if (state.can_sit) text = "Une place est libre : assieds-toi pour jouer dès la prochaine main.";
+  else if (sng) text = "Le sit and go est lancé : tu regardes jusqu'à la fin.";
+  const sit = state.can_sit || !sng;
+  return [
+    h("p", { class: "wait muted" }, text),
+    h("div", { class: sit ? "row" : "" },
+      h("button", { class: "danger", style: sit ? "" : "width:100%", onclick: leave }, "Quitter la table"),
+      sit && h("button", { class: "main", disabled: !state.can_sit, onclick: () => send({ type: "sit" }) }, "S'asseoir")),
+  ];
 }
 
 function preActions(me, turnPlayer) {
@@ -1105,6 +1221,7 @@ function showMenu() {
       toggle("Sons", prefs.sound, remember("sound", "on", "off")),
       toggle("Vibrations", prefs.vibrate, remember("vibrate", "on", "off")),
       toggle("Jeu 4 couleurs", prefs.fourColors, remember("colors", "4", "2")),
+      toggle("Réactions des autres joueurs", prefs.emotes, remember("emotes", "on", "off")),
       toggle("Montants en grosses blinds", inBlinds, (checked) => {
         inBlinds = checked;
         store.set("unit", checked ? "bb" : "chips");
@@ -1176,7 +1293,7 @@ function dateSection(isHost) {
   if (date) {
     parts.push(h("p", {}, formatDate(date.when)),
       h("p", { class: "small muted" }, `Partants : ${date.yes.join(", ") || "personne pour l'instant"}${date.no.length ? `. Indisponibles : ${date.no.join(", ")}` : ""}`),
-      h("div", { class: "row" },
+      !state.spectator && h("div", { class: "row" },
         h("button", { class: date.mine === true ? "main" : "", "aria-pressed": date.mine === true, onclick: () => send({ type: "vote", yes: true }) }, "Je viens"),
         h("button", { class: date.mine === false ? "main" : "", "aria-pressed": date.mine === false, onclick: () => send({ type: "vote", yes: false }) }, "Pas dispo")));
   } else if (!isHost) {
@@ -1237,6 +1354,7 @@ function showSummary() {
     isHost
       ? h("button", { class: "main", onclick: () => send({ type: "rematch" }) }, "Revanche")
       : h("p", { class: "muted" }, "L'hôte peut lancer la revanche."),
+    state.spectator && state.can_sit && h("button", { onclick: () => send({ type: "sit" }) }, "S'asseoir pour la revanche"),
     dateSection(isHost),
     h("button", { class: "plain danger", onclick: leave }, "Quitter la table")));
 }

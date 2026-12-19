@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from poker import server
 from poker.engine import PokerError
-from poker.room import Room, clean_name
+from poker.room import EMOTE_GAP, Room, clean_name
 
 
 @pytest.fixture
@@ -309,8 +309,10 @@ def test_sit_and_go_starts_when_the_table_is_full():
         assert room.state == "lobby"
         await room.handle(host, {"type": "add_bot"})  # 9e joueur
         assert room.state == "playing"
+        late = room.join("Retard")  # trop tard pour s'asseoir : il regarde
+        assert late.spectator and late.pid not in room.table.players
         with pytest.raises(PokerError):
-            room.join("Retard")  # trop tard pour s'asseoir
+            room.sit(late)
         room.close()
 
     asyncio.run(run())
@@ -461,3 +463,100 @@ def test_names_are_cleaned():
     assert clean_name("e\u0301\u0301\u0301\u0301") == "é\u0301"
     assert clean_name("\x00\x07") == ""
     assert clean_name("Léa 🃏") == "Léa 🃏"
+
+
+def test_spectators_see_only_what_is_public():
+    async def run():
+        room = Room("ABCDEF", {"mode": "sng"}, speed=0.01)
+        a, b = room.join("A"), room.join("B")
+        for member in (a, b):
+            await room.connect(member, FakeSocket())
+        await room.handle(a, {"type": "start"})
+        fan = room.join("Fan")
+        socket = FakeSocket()
+        await room.connect(fan, socket)
+        assert fan.spectator and room.find_by_token(fan.token) is fan
+        view = socket.last
+        assert view["spectator"] and not view["can_sit"] and view["spectators"] == 1
+        assert view["table"]["actions"] == {} and view["table"]["my_hand"] == ""
+        assert all(p["cards"] is None for p in view["table"]["players"])
+        assert all(p["cards"] is None for hand in view["table"]["history"] for p in hand["players"].values())
+        for message in ({"type": "action", "action": "fold", "turn_id": room.turn_id}, {"type": "emote", "emote": "clap"}):
+            with pytest.raises(PokerError):
+                await room.handle(fan, message)
+        # À l'abattage, il voit les cartes montrées, comme les joueurs.
+        for _ in range(50):
+            if room.table.phase == "showdown":
+                break
+            legal = room.table.legal_actions(room.table.turn)
+            player = room.members[room.table.turn]
+            await room.handle(player, {"type": "action", "action": "check" if legal["check"] else "call", "turn_id": room.turn_id})
+        shown = [p for p in socket.last["table"]["players"] if p["cards"]]
+        assert len(shown) == 2
+        room.leave(fan)
+        assert not room.spectators
+        room.close()
+
+    asyncio.run(run())
+
+
+def test_a_spectator_takes_a_free_seat():
+    async def run():
+        room = Room("ABCDEF")
+        host = room.join("Hôte")
+        await room.connect(host, FakeSocket())
+        for _ in range(8):
+            await room.handle(host, {"type": "add_bot"})
+        fan = room.join("hôte")  # table pleine : il regarde, avec un autre pseudo
+        await room.connect(fan, FakeSocket())
+        assert fan.spectator and fan.name == "hôte 2"
+        with pytest.raises(PokerError):
+            await room.handle(fan, {"type": "sit"})
+        with pytest.raises(PokerError):
+            await room.handle(host, {"type": "add_bot"})
+        await room.handle(host, {"type": "remove_bot"})
+        assert room.view(fan)["can_sit"]
+        await room.handle(fan, {"type": "sit"})
+        assert not fan.spectator and fan.pid in room.table.players and not room.spectators
+        assert room.table.players[fan.pid].stack == 1000
+        room.close()
+
+    asyncio.run(run())
+
+
+def test_emotes_reach_everyone_but_not_too_often():
+    async def run():
+        room = Room("ABCDEF", speed=0.01)
+        a, b = room.join("A"), room.join("B")
+        sockets = [FakeSocket(), FakeSocket()]
+        for member, socket in zip((a, b), sockets):
+            await room.connect(member, socket)
+        await room.handle(a, {"type": "emote", "emote": "clap"})
+        assert sockets[1].last == {"type": "emote", "pid": a.pid, "emote": "clap"}
+        with pytest.raises(PokerError):
+            await room.handle(a, {"type": "emote", "emote": "laugh"})  # trop tôt
+        with pytest.raises(PokerError):
+            await room.handle(b, {"type": "emote", "emote": "<script>"})
+        await asyncio.sleep(EMOTE_GAP * room.speed)
+        await room.handle(a, {"type": "emote", "emote": "laugh"})
+        assert sockets[0].last["emote"] == "laugh"
+        room.close()
+
+    asyncio.run(run())
+
+
+def test_spectator_through_the_server(client):
+    code = client.post("/api/rooms", json={"mode": "sng"}).json()["code"]
+    with client.websocket_connect("/ws") as a, client.websocket_connect("/ws") as b:
+        join(a, code, "Ana")
+        join(b, code, "Bob")
+        a.send_json({"type": "start"})
+        read_until(a, lambda d: d["type"] == "state" and d["state"] == "playing")
+        with client.websocket_connect("/ws") as fan:
+            token, state = join(fan, code, "Fan")
+            assert state["spectator"] and not any(p["cards"] for p in state["table"]["players"])
+        # Il revient avec son secret : toujours spectateur.
+        with client.websocket_connect("/ws") as fan:
+            fan.send_json({"code": code, "token": token})
+            assert fan.receive_json()["token"] == token
+            assert read_until(fan, lambda d: d["type"] == "state")["spectator"]

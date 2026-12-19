@@ -209,7 +209,7 @@ async def serve(ws: WebSocket, ip: str):
     except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
-        if room and member and member.pid in room.members:
+        if room and member and room.has(member):
             await room.disconnect(member, ws)
 
 
