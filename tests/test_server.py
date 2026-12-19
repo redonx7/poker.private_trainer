@@ -8,6 +8,7 @@ from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 
 from poker import server
+from poker.accounts import Accounts
 from poker.engine import PokerError
 from poker.room import EMOTE_GAP, Room, clean_name
 
@@ -19,8 +20,10 @@ def client():
     server.WRONG_CODES.reset()
     server.EXERCISES.reset()
     server.sockets_per_ip.clear()
+    server.accounts = Accounts(":memory:")  # jamais le fichier de la vraie base
     with TestClient(server.app) as test_client:
         yield test_client
+    server.accounts = None
 
 
 def read_until(ws, wanted):

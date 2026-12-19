@@ -151,18 +151,21 @@ async function share(text, url) {
       if (error.name === "AbortError") return;
     }
   }
-  const full = url ? `${text} ${url}` : text;
+  copy(url ? `${text} ${url}` : text);
+}
+
+async function copy(text) {
   try {
-    await navigator.clipboard.writeText(full);
+    await navigator.clipboard.writeText(text);
     toast("Copié");
   } catch {
     // Sans HTTPS, le navigateur bloque la copie : ancienne méthode.
-    const area = h("textarea", { value: full, style: "position:fixed;opacity:0" });
+    const area = h("textarea", { value: text, style: "position:fixed;opacity:0" });
     document.body.append(area);
     area.select();
     const copied = document.execCommand("copy");
     area.remove();
-    toast(copied ? "Copié" : "Copie impossible, sélectionne le lien à la main");
+    toast(copied ? "Copié" : "Copie impossible, sélectionne le texte à la main");
   }
 }
 
@@ -179,7 +182,7 @@ function connect(extra = {}) {
   socket = current;
   freshView = true;
   lastRender = null;
-  current.onopen = () => current.send(JSON.stringify({ code, token: store.get(`token-${code}`), ...extra }));
+  current.onopen = () => current.send(JSON.stringify({ code, token: store.get(`token-${code}`), session: store.get("session") || undefined, ...extra }));
   current.onmessage = (event) => {
     if (quitting || current !== socket) return;
     const data = JSON.parse(event.data);
@@ -262,6 +265,14 @@ function react(previous, next) {
 // ---------- Accueil ----------
 
 function nameFields() {
+  if (account) {
+    // Connecté : le pseudo est celui du compte, et l'âge a été déclaré à l'inscription.
+    return {
+      elements: [h("label", {}, "Ton pseudo, celui de ton compte", h("input", { type: "text", value: account.name, readOnly: true }))],
+      read: () => ({ name: account.name, adult: true }),
+      valid: () => true,
+    };
+  }
   const name = h("input", { type: "text", maxLength: 14, required: true, autocomplete: "nickname", value: store.get("name") || "" });
   const adult = h("input", { type: "checkbox", required: true, checked: store.get("adult") === "1" });
   return {
@@ -322,7 +333,7 @@ function showHome() {
     h("header", { class: "stack" },
       logo(),
       h("h1", {}, "Poker entre amis"),
-      h("p", { class: "muted" }, "Texas Hold'em, de 2 à 9 joueurs, avec des jetons fictifs.")),
+      h("p", { class: "muted" }, "Texas Hold'em, Blind Bluff et 2 contre 2, avec des jetons fictifs.")),
     h("div", { class: "stack" },
       ...identity.elements,
       h("button", { class: "main", onclick: create }, "Créer une table"),
@@ -333,7 +344,8 @@ function showHome() {
       h("button", {}, "Rejoindre")),
     h("button", { class: "train-entry", onclick: openTrainer },
       h("span", {}, h("strong", {}, "S'entraîner seul"), h("span", { class: "small muted" }, "Des exercices courts, notés comme la review.")),
-      icon("next"))));
+      icon("next")),
+    accountEntry()));
 }
 
 function showJoin() {
@@ -1806,11 +1818,234 @@ document.addEventListener("keydown", (event) => {
 addEventListener("popstate", () => {
   if (code) return; // en partie, l'adresse ne change pas l'écran
   if (location.pathname === "/entrainement") showTrainer();
+  else if (location.pathname === "/compte") showAccount();
   else {
     trainer = null;
     showHome();
   }
 });
+
+// ---------- Compte ----------
+
+let account = null; // le compte connecté : { id, name, created }
+
+const ACCOUNT_MODES = [["login", "Connexion"], ["signup", "Créer un compte"]];
+const ACCOUNT_TEXT = {
+  login: "Ton compte garde le bilan de tes parties, sur tous tes appareils.",
+  signup: "Pas d'adresse e-mail : un pseudo et un mot de passe suffisent. Tu recevras un code de secours, "
+    + "à garder pour changer un mot de passe oublié.",
+  recover: "Avec le code de secours reçu à l'inscription, choisis un nouveau mot de passe. Tu recevras un nouveau code.",
+};
+const formatDay = (when) => new Date(when).toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" });
+
+async function api(path, { method = "GET", body } = {}) {
+  const headers = {};
+  if (body) headers["Content-Type"] = "application/json";
+  const token = store.get("session");
+  if (token) headers.Authorization = `Bearer ${token}`;
+  let response;
+  try {
+    response = await fetch(path, { method, headers, body: body && JSON.stringify(body) });
+  } catch {
+    throw new Error("Le serveur ne répond pas");
+  }
+  const data = await response.json().catch(() => ({}));
+  if (response.status === 401) signedOut();
+  if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Demande refusée");
+  return data;
+}
+
+function signedIn(data) {
+  store.set("session", data.token);
+  store.set("name", data.account.name);
+  store.set("adult", "1");
+  account = data.account;
+}
+
+function signedOut() {
+  store.remove("session");
+  account = null;
+}
+
+// La session gardée sur l'appareil est-elle encore valable ? Rend la page du compte, ou null.
+async function checkAccount() {
+  if (!store.get("session")) return null;
+  try {
+    const data = await api("/api/account");
+    account = data.account;
+    return data;
+  } catch {
+    return null; // hors ligne : la session reste, on réessaiera
+  }
+}
+
+function openAccount() {
+  history.pushState({ account: true }, "", "/compte");
+  showAccount();
+}
+
+function leaveAccount() {
+  if (history.state?.account) {
+    history.back(); // popstate ramène à l'accueil
+  } else {
+    history.replaceState(null, "", "/");
+    showHome();
+  }
+}
+
+function accountEntry() {
+  if (!account) return h("button", { class: "plain small", onclick: openAccount }, "Se connecter ou créer un compte");
+  return h("button", { class: "train-entry account-entry", onclick: openAccount },
+    h("span", { class: "who" }, avatar({ name: account.name }),
+      h("span", {}, h("strong", {}, account.name), h("span", { class: "small muted" }, "Ton compte et tes parties"))),
+    icon("next"));
+}
+
+async function showAccount() {
+  if (store.get("session")) {
+    app.replaceChildren(h("div", { class: "page" }, trainHead("Ton compte", leaveAccount, "Retour à l'accueil"),
+      h("p", { class: "muted" }, "Chargement…")));
+    const data = await checkAccount();
+    if (location.pathname !== "/compte" || code) return; // on est parti entre-temps
+    if (data) return showProfile(data);
+    if (store.get("session")) {
+      // La session existe encore, mais le serveur ne répond pas.
+      return app.replaceChildren(h("div", { class: "page" }, trainHead("Ton compte", leaveAccount, "Retour à l'accueil"),
+        h("p", { class: "muted" }, "Le serveur ne répond pas. Réessaie dans un moment.")));
+    }
+  }
+  showAccountForm("login");
+}
+
+function showAccountForm(mode) {
+  const name = h("input", { type: "text", minLength: 3, maxLength: 14, required: true, autocomplete: "username", autocapitalize: "off", value: store.get("name") || "" });
+  const password = h("input", { type: "password", minLength: 8, maxLength: 128, required: true, autocomplete: mode === "login" ? "current-password" : "new-password" });
+  const recovery = h("input", { type: "text", maxLength: 24, required: true, autocomplete: "off", autocapitalize: "characters", spellcheck: false, placeholder: "ABCD-EFGH-JKMN-PQRS" });
+  const adult = h("input", { type: "checkbox", required: true });
+  const fields = { login: [name, password], signup: [name, password, adult], recover: [name, recovery, password] }[mode];
+  const submit = async (event) => {
+    event.preventDefault();
+    if (!fields.every((input) => input.reportValidity())) return;
+    const button = form.querySelector("button.main");
+    button.disabled = true;
+    const body = { name: name.value.trim(), password: password.value };
+    if (mode === "signup") body.adult = adult.checked;
+    if (mode === "recover") body.recovery = recovery.value;
+    try {
+      const data = await api(`/api/account/${mode}`, { method: "POST", body });
+      signedIn(data);
+      if (data.recovery) showRecoveryCode(data.recovery, mode === "recover");
+      else showAccount();
+    } catch (error) {
+      toast(error.message);
+      button.disabled = false;
+    }
+  };
+  const label = { login: "Mot de passe", signup: "Mot de passe, 8 caractères ou plus", recover: "Nouveau mot de passe" }[mode];
+  const form = h("form", { class: "stack", onsubmit: submit, noValidate: true },
+    h("label", {}, "Pseudo", name),
+    mode === "recover" && h("label", {}, "Code de secours", recovery),
+    h("label", {}, label, password),
+    mode === "signup" && h("label", { class: "check" }, adult, h("span", {}, "J'ai 18 ans ou plus. Je sais que les jetons sont fictifs et ne valent rien.")),
+    h("button", { class: "main" }, { login: "Se connecter", signup: "Créer mon compte", recover: "Changer le mot de passe" }[mode]));
+  app.replaceChildren(h("div", { class: "page account" },
+    trainHead(mode === "recover" ? "Mot de passe oublié" : "Ton compte", leaveAccount, "Retour à l'accueil"),
+    mode !== "recover" && choice("Compte", ACCOUNT_MODES, mode, showAccountForm),
+    h("p", { class: "small muted" }, ACCOUNT_TEXT[mode]),
+    form,
+    mode === "login" && h("button", { class: "plain small", onclick: () => showAccountForm("recover") }, "Mot de passe oublié ?"),
+    mode === "recover" && h("button", { class: "plain small", onclick: () => showAccountForm("login") }, "Retour à la connexion")));
+}
+
+// Le code de secours n'est montré qu'une fois : on ne continue qu'après l'avoir noté.
+function showRecoveryCode(recovery, renewed) {
+  const noted = h("input", { type: "checkbox" });
+  const next = h("button", { class: "main", disabled: true, onclick: () => showAccount() }, "Continuer");
+  noted.addEventListener("change", () => (next.disabled = !noted.checked));
+  app.replaceChildren(h("div", { class: "page account" },
+    h("h1", {}, renewed ? "Ton nouveau code de secours" : "Ton code de secours"),
+    h("p", {}, "Note-le et garde-le en lieu sûr : c'est le seul moyen de changer ton mot de passe si tu l'oublies. "
+      + "Il ne sera plus jamais affiché."),
+    h("p", { class: "recovery-code" }, recovery),
+    h("button", { onclick: () => copy(recovery) }, "Copier le code"),
+    h("label", { class: "check" }, noted, h("span", {}, "J'ai noté mon code de secours.")),
+    next));
+}
+
+function gameLine(game) {
+  const sng = game.mode === "sng" && game.place;
+  const result = sng ? `${ordinal(game.place)} sur ${game.players}` : signed(game.net);
+  return h("li", {},
+    h("span", {},
+      h("strong", {}, GAMES[game.game] ?? game.game),
+      h("span", { class: "small muted" }, ` · ${game.mode === "sng" ? "sit and go" : "partie libre"}`),
+      h("br"),
+      h("span", { class: "small muted" }, `${formatDay(game.played)} · ${plural(game.hands, "main")}`)),
+    h("span", { class: "result" },
+      h("strong", { class: game.net > 0 || game.place === 1 ? "up" : "" }, result),
+      game.accuracy !== null && h("span", { class: "small muted" }, `précision ${game.accuracy} %`)));
+}
+
+function showProfile({ account: me, stats, games }) {
+  account = me;
+  const facts = [
+    ["Parties terminées", number(stats.games)],
+    ["Mains jouées", number(stats.hands)],
+    ["Bilan des jetons", signed(stats.net)],
+    ["Sit and go", stats.sng ? `${number(stats.sng_wins)} gagné${stats.sng_wins > 1 ? "s" : ""} sur ${number(stats.sng)}` : "Aucun joué"],
+    stats.accuracy !== null && ["Précision moyenne en review", `${stats.accuracy} %`],
+  ].filter(Boolean);
+  app.replaceChildren(h("div", { class: "page account" },
+    trainHead("Ton compte", leaveAccount, "Retour à l'accueil"),
+    h("div", { class: "who" }, avatar({ name: me.name }),
+      h("span", {}, h("strong", {}, me.name), h("span", { class: "small muted" }, `Compte créé le ${formatDay(me.created)}`))),
+    h("dl", { class: "facts" }, facts.map(([title, text]) => h("div", {}, h("dt", {}, title), h("dd", {}, text)))),
+    h("section", { class: "stack" },
+      h("h2", {}, "Dernières parties"),
+      games.length
+        ? h("ul", { class: "list games" }, games.map(gameLine))
+        : h("p", { class: "muted" }, "Tes parties terminées apparaîtront ici. Elles comptent quand tu joues connecté.")),
+    h("button", { onclick: logout }, "Se déconnecter"),
+    h("button", { class: "plain danger", onclick: confirmDelete }, "Supprimer mon compte")));
+}
+
+async function logout() {
+  try {
+    await api("/api/account/logout", { method: "POST" });
+  } catch {
+    // la session est oubliée sur l'appareil quand même
+  }
+  signedOut();
+  toast("Tu es déconnecté");
+  leaveAccount();
+}
+
+function confirmDelete() {
+  const password = h("input", { type: "password", required: true, autocomplete: "current-password" });
+  const remove = async (event) => {
+    event.preventDefault();
+    if (!password.reportValidity()) return;
+    try {
+      await api("/api/account/delete", { method: "POST", body: { password: password.value } });
+      dialog.close();
+      signedOut();
+      toast("Ton compte et ses données sont supprimés");
+      leaveAccount();
+    } catch (error) {
+      toast(error.message);
+    }
+  };
+  const dialog = h("dialog", { onclose: () => dialog.remove() },
+    h("form", { class: "stack", onsubmit: remove, noValidate: true },
+      h("h2", {}, "Supprimer ton compte ?"),
+      h("p", { class: "muted" }, "Ton compte, tes sessions et le bilan de tes parties seront effacés pour de bon."),
+      h("label", {}, "Mot de passe", password),
+      h("div", { class: "row" },
+        h("button", { type: "button", onclick: () => dialog.close() }, "Annuler"),
+        h("button", { class: "danger" }, "Supprimer"))));
+  document.body.append(dialog);
+  dialog.showModal();
+}
 
 // ---------- Résumé de soirée ----------
 
@@ -1940,6 +2175,8 @@ if (invitation) {
   code = invitation[1].toUpperCase();
   if (store.get(`token-${code}`)) connect();
   else showJoin();
+} else if (location.pathname === "/compte") {
+  showAccount();
 } else if (location.pathname === "/entrainement") {
   const theme = new URLSearchParams(location.search).get("theme");
   history.replaceState(null, "", "/entrainement");
@@ -1950,4 +2187,14 @@ if (invitation) {
   }
 } else {
   showHome();
+}
+
+// Une session gardée : le compte s'affiche dès que le serveur l'a reconnue.
+if (store.get("session") && location.pathname !== "/compte") {
+  checkAccount().then((data) => {
+    const typing = document.activeElement?.matches("input, textarea");
+    if (!data || code || typing) return;
+    if (location.pathname === "/") showHome();
+    else if (invitation && !store.get(`token-${invitation[1].toUpperCase()}`)) showJoin();
+  });
 }

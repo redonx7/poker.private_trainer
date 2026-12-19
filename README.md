@@ -2,7 +2,7 @@
 
 > Nom provisoire. Application de poker privée et gratuite, avec une review de chaque partie inspirée des échecs en ligne.
 
-**Statut : V1 terminée, V2 commencée**, sur la branche locale `v1`. La V2 a pour l'instant l'entraîneur, la review détaillée, Blind Bluff et le 2 contre 2 ; la V3 n'est pas commencée.
+**Statut : V1 terminée, V2 commencée**, sur la branche locale `v1`. La V2 a pour l'instant l'entraîneur, la review détaillée, Blind Bluff, le 2 contre 2 et les comptes ; la V3 n'est pas commencée.
 
 ## Lancer le jeu
 
@@ -26,6 +26,8 @@ Ouvre `http://localhost:8000`, crée une table et partage le lien. Les télépho
 **Blind Bluff :** dans le salon, choisis le jeu « Blind Bluff » (de 2 à 6 joueurs). Ses règles sont plus bas.
 
 **2 contre 2 :** dans le salon, choisis le jeu « 2 contre 2 », forme les équipes avec « Changer d'équipe » et complète avec des bots s'il manque du monde. Ses règles sont plus bas.
+
+**Comptes :** facultatifs, depuis « Se connecter ou créer un compte » en bas de l'accueil. Un pseudo et un mot de passe suffisent, sans adresse e-mail. Un code de secours, montré une seule fois à l'inscription, permet de changer un mot de passe oublié. Connecté, ton pseudo te suit sur tous tes appareils et ta page garde le bilan de tes parties : jetons gagnés ou perdus, sit and go gagnés, précision de la review. Une partie quittée en cours de route compte aussi. Tu peux supprimer ton compte depuis cette page : tout est effacé. La base est un seul fichier, `data/poker.db` (la variable `POKER_DB` en choisit un autre).
 
 **Mettre le jeu en ligne :** suis [DEPLOIEMENT.md](DEPLOIEMENT.md) (Docker, HTTPS automatique avec Caddy).
 
@@ -56,10 +58,12 @@ python -m pytest
 | `poker/review.py` | Review : rejoue chaque main et note les cas clairs. Tous les seuils sont en haut du fichier |
 | `poker/trainer.py` | Entraîneur : situations tirées au hasard, notées par la review |
 | `poker/bots.py` | Stratégie et styles des bots ajoutés depuis l'interface |
+| `poker/accounts.py` | Comptes : inscription, connexion, code de secours, sessions, bilan des parties |
+| `poker/backup.py` | Sauvegarde et restauration de la base des comptes, sans arrêter le jeu |
 | `poker/limits.py` | Compteurs des freins contre les abus |
-| `poker/server.py` | Serveur web, messages, freins contre les abus, en-têtes de sécurité |
+| `poker/server.py` | Serveur web, messages, comptes, freins contre les abus, en-têtes de sécurité |
 | `static/` | Interface (HTML, CSS, JavaScript) |
-| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff et du 2 contre 2 |
+| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff, du 2 contre 2, des comptes et des sauvegardes |
 | `bots.py` | Bots externes, pour tester le réseau |
 | `Dockerfile`, `docker-compose.yml`, `deploy/` | Mise en ligne, voir [DEPLOIEMENT.md](DEPLOIEMENT.md) |
 
@@ -69,7 +73,8 @@ Commence par lire `cards.py`, puis `engine.py`.
 
 - Les tables sont gardées en mémoire : elles disparaissent si le serveur s'arrête, et une heure après le départ du dernier joueur (10 minutes s'il ne restait que des bots).
 - Le serveur doit tourner en un seul processus.
-- Pas de comptes : un joueur est reconnu par son navigateur, le temps de la partie.
+- Les comptes sont facultatifs. Sans compte, un joueur est reconnu par son navigateur, le temps de la partie.
+- La progression de l'entraîneur reste sur l'appareil, même avec un compte.
 - L'âge est déclaré par le joueur, sans vérification.
 - La limite de temps réglable et le choix des notifications ne sont pas faits. La pause est proposée après 2 heures.
 - La review ne note que les cas clairs. Les chances de gagner sont estimées par tirages au hasard, contre les mains que l'adversaire a probablement : ce sont des estimations.
@@ -194,7 +199,7 @@ Sans abonnement pour l'instant.
 - [x] Entraîneur : 5 thèmes, notés par la review, progression gardée sur l'appareil
 - [x] Review détaillée : précision, bilan par type de décision, mains notées rejouées, lien vers l'entraîneur
 - [x] Historique des mains en français
-- [ ] Comptes
+- [x] Comptes : pseudo et mot de passe sans e-mail, code de secours, bilan des parties, suppression, sauvegardes
 - [ ] Niveaux et surnoms
 - [x] 2 contre 2 : équipes face à face, tapis commun, un allié décide, l'autre conseille
 - [x] Blind Bluff : de 2 à 6 joueurs, un seul tour de mise, bots compris
@@ -207,7 +212,7 @@ Sans abonnement pour l'instant.
 | --- | --- |
 | Serveur | Python, FastAPI, WebSockets |
 | Interface | HTML, CSS, JavaScript, pensée d'abord pour le mobile |
-| Données | En mémoire, puis PostgreSQL à partir des comptes (V2) |
+| Données | Tables en mémoire. Comptes dans SQLite, un seul fichier sauvegardé à chaud (voir [DEPLOIEMENT.md](DEPLOIEMENT.md)). PostgreSQL ne servirait qu'avec plusieurs serveurs : tout l'accès à la base est dans `poker/accounts.py`, pour changer facilement |
 | Mise en ligne | Docker, Caddy (certificat HTTPS automatique) |
 
 ### Principes à respecter
@@ -261,4 +266,4 @@ Les niveaux (Débutant, Initié, Régulier, Solide, Expert, Maître) attendent q
 - Limite de temps réglable, pause proposée après 2 heures et notifications au choix
 - Visuels originaux, sans élément repris d'une autre application ou d'un anime
 
-Les règles sur les récompenses et l'abonnement restent à faire valider par un avocat avant l'ouverture au public.
+Les règles sur les récompenses et l'abonnement, et la page de confidentialité des comptes, restent à faire valider par un avocat avant l'ouverture au public.

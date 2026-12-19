@@ -100,6 +100,7 @@ class Member:
         self.last_emote = -EMOTE_GAP
         self.last_advice = -ADVICE_GAP
         self.since = -1  # 2 contre 2 : la main en cours à son arrivée (-1 : arrivé entre deux mains)
+        self.account: int | None = None  # le compte connecté, s'il y en a un
 
     @property
     def present(self) -> bool:
@@ -120,6 +121,7 @@ class Room:
         self.table = self._new_table()
         self.clock = self._new_clock()
         self.places = {}  # sit and go : pid -> place et bilan des joueurs éliminés
+        self.entrants = 0  # sit and go : joueurs (ou équipes) au départ
         self.members: dict[str, Member] = {}
         self.spectators: dict[str, Member] = {}  # ils voient seulement ce qui est public
         self.host: str | None = None
@@ -137,6 +139,10 @@ class Room:
         self._review_task: asyncio.Task | None = None
         self._advice_task: asyncio.Task | None = None  # le conseil d'un bot allié
         self._advice_key = None
+        # Le bilan de chaque compte, donné au serveur à la fin de la partie (voir server.py).
+        self.on_result = None  # fonction (compte, bilan)
+        self._results = None
+        self.closed = False
 
     # ---------- Réglages ----------
 
@@ -481,6 +487,11 @@ class Room:
             if player.stack > 0 or (self.table.hand_running and player.live):
                 others = [p for p in self._alive() if p.pid != pid]
                 self._place(player, len(others) + 1)
+        if self.state == "playing":
+            # Parti avant la fin (éliminé, abandon ou simple départ) : son bilan compte quand même.
+            result = self._result_of(member)
+            if result:
+                self._give_result(result[0], {**result[1], "accuracy": None})
         del self.members[member.pid]
         if not self.duo:
             self.table.remove_player(member.pid)
@@ -633,6 +644,7 @@ class Room:
         self.state = "playing"
         self.ending = False
         self.places = {}
+        self.entrants = len(self.table.players)
         self.clock = self._new_clock()
         self.clock.run()
         self._start_hand()
@@ -660,7 +672,50 @@ class Room:
         self.summary["mode"] = self.settings["mode"]
         if self.sng:
             self.summary["ranking"] = self._standings()
+        self._results = self._game_results()
         self._start_reviews()
+
+    def _game_results(self) -> dict:
+        """Le bilan de la partie pour chaque membre qui a un compte : pid -> (compte, bilan)."""
+        results = {pid: self._result_of(member) for pid, member in self.members.items()}
+        return {pid: result for pid, result in results.items() if result}
+
+    def _result_of(self, member: Member):
+        """Le bilan d'un membre qui a un compte, à cet instant : (compte, bilan), ou None."""
+        player_pid = self._player_pid(member)
+        player = self.table.players.get(player_pid)
+        if member.account is None or player is None:
+            return None
+        hands = sum(1 for record in self.table.records if player_pid in record["players"])
+        if not hands:
+            return None  # rien joué, rien à garder
+        place = self.places.get(player_pid)
+        return member.account, {
+            "game": self.settings["game"],
+            "mode": self.settings["mode"],
+            "hands": hands,
+            "net": player.stack - player.received,
+            "place": place["place"] if place else None,
+            # Les places en jeu : les joueurs, ou les équipes en 2 contre 2.
+            "players": self.entrants if self.sng else len(self.table.players),
+        }
+
+    def _report(self):
+        """Donne les bilans au serveur, avec la précision de la review quand elle existe. Une seule fois."""
+        results, self._results = self._results, None
+        if not results:
+            return
+        for pid, (account, result) in results.items():
+            accuracy = (self.reviews.get(pid) or {}).get("accuracy")
+            self._give_result(account, {**result, "accuracy": accuracy})
+
+    def _give_result(self, account: int, result: dict):
+        if self.on_result is None:
+            return
+        try:
+            self.on_result(account, result)
+        except Exception:
+            logging.exception("Le bilan d'un compte de la table %s n'a pas été gardé", self.code)
 
     # ---------- Review ----------
 
@@ -673,11 +728,13 @@ class Room:
             self._review_task.cancel()
             self._review_task = None
         if self.settings["game"] != "holdem":
+            self._report()
             return  # la review ne note que le Texas Hold'em
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             self.reviews = review.review_players(records, heroes)
+            self._report()
             return
         self._review_task = loop.create_task(self._compute_reviews(records, heroes))
 
@@ -690,6 +747,7 @@ class Room:
         if self.state == "ended":
             self.reviews = reviews
             self._review_task = None
+            self._report()
             await self.update()
 
     @property
@@ -699,6 +757,7 @@ class Room:
     def _rematch(self):
         if self._connected() < 2:
             raise PokerError("Il faut au moins 2 joueurs connectés.")
+        self._report()  # la review n'a pas eu le temps de finir : le bilan part sans elle
         self.table = self._new_table()
         # Les absents perdent leur place, sinon ils paieraient des blinds.
         for pid in [pid for pid, m in self.members.items() if m.socket is None and not m.bot]:
@@ -1047,6 +1106,14 @@ class Room:
         }
 
     def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        self._report()
+        if self.state == "playing":
+            # Personne n'a terminé la partie : chacun garde quand même le bilan de ce qu'il a joué.
+            for account, result in self._game_results().values():
+                self._give_result(account, {**result, "accuracy": None})
         for task in (self._timer, self._host_timer, self._review_task, self._advice_task):
             if task:
                 task.cancel()

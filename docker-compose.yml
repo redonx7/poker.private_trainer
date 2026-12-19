@@ -6,6 +6,8 @@ services:
     build: .
     restart: unless-stopped
     # Aucun port publié : seul Caddy parle au jeu.
+    volumes:
+      - poker_data:/app/data  # les comptes : ils survivent aux mises à jour
 
   caddy:
     image: caddy:2
@@ -24,5 +26,6 @@ services:
       - caddy_config:/config
 
 volumes:
+  poker_data:
   caddy_data:
   caddy_config:

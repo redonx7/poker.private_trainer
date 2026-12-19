@@ -5,15 +5,17 @@ import json
 import socket
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import trainer
+from .accounts import DB_PATH, AccountError, Accounts, name_key
 from .engine import PokerError
 from .limits import Bucket, Window
 from .room import Room, check_settings, new_code
@@ -30,6 +32,14 @@ WRONG_CODES = Window(20, 10 * 60)  # 20 codes faux toutes les 10 minutes
 MAX_SOCKETS_PER_IP = 20  # connexions ouvertes en même temps
 MESSAGE_RATE, MESSAGE_BURST = 5, 20  # messages par seconde en moyenne, et d'un coup
 EXERCISES = Window(300, 10 * 60)  # exercices de l'entraîneur toutes les 10 minutes
+SIGNUPS = Window(5, 60 * 60)  # comptes créés par heure
+LOGINS = Window(20, 10 * 60)  # essais de connexion toutes les 10 minutes
+NAME_TRIES = Window(10, 10 * 60)  # essais ratés sur un même pseudo, d'où qu'ils viennent
+RECOVERIES = Window(10, 60 * 60)  # essais de code de secours par heure
+MAX_BODY = 8192  # octets : les demandes envoyées au serveur sont toutes petites
+# Les hachages de mots de passe passent par 2 fils à eux : une rafale d'essais attend son
+# tour sans prendre les fils dont le reste du serveur a besoin.
+HASHING = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hachage")
 
 # Défense en profondeur : la page ne charge que ses propres fichiers.
 SECURITY_HEADERS = {
@@ -44,6 +54,20 @@ SECURITY_HEADERS = {
 
 rooms: dict[str, Room] = {}
 sockets_per_ip: Counter = Counter()
+accounts: Accounts | None = None  # ouverte au premier besoin (les tests en mettent une en mémoire)
+last_prune = 0.0
+
+
+def store() -> Accounts:
+    global accounts
+    if accounts is None:
+        accounts = Accounts(DB_PATH)
+    return accounts
+
+
+def record_result(account: int, result: dict):
+    """Appelé par une table à la fin d'une partie, pour chaque joueur qui a un compte."""
+    store().record_game(account, result)
 
 
 def client_ip(connection) -> str:
@@ -60,9 +84,12 @@ def clean_rooms():
         if now - room.empty_since > (ROOM_LIFETIME if humans else UNUSED_ROOM_LIFETIME):
             room.close()
             del rooms[code]
-    CREATIONS.prune()
-    WRONG_CODES.prune()
-    EXERCISES.prune()
+    for window in (CREATIONS, WRONG_CODES, EXERCISES, SIGNUPS, LOGINS, NAME_TRIES, RECOVERIES):
+        window.prune()
+    global last_prune
+    if accounts is not None and now - last_prune > 60 * 60:
+        last_prune = now
+        accounts.prune()  # les sessions expirées
 
 
 async def clean_forever():
@@ -76,6 +103,11 @@ async def lifespan(_app):
     cleaner = asyncio.create_task(clean_forever())
     yield
     cleaner.cancel()
+    for room in rooms.values():
+        room.close()  # les bilans des parties en cours sont gardés avant l'arrêt
+    rooms.clear()
+    if accounts is not None:
+        accounts.close()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -83,6 +115,9 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
+    length = request.headers.get("content-length", "0")
+    if not length.isdigit() or int(length) > MAX_BODY:
+        return JSONResponse({"detail": "Demande trop grosse."}, status_code=413, headers=SECURITY_HEADERS)
     response = await call_next(request)
     for key, value in SECURITY_HEADERS.items():
         response.headers.setdefault(key, value)
@@ -122,7 +157,9 @@ async def create_room(options: NewRoom, request: Request):
     code = new_code()
     while code in rooms:
         code = new_code()
-    rooms[code] = Room(code, settings)
+    room = Room(code, settings)
+    room.on_result = record_result
+    rooms[code] = room
     return {"code": code}
 
 
@@ -132,6 +169,121 @@ async def lan(request: Request):
     if client_ip(request) not in ("127.0.0.1", "::1"):
         return {"address": None}
     return {"address": lan_address()}
+
+
+# ---------- Comptes ----------
+
+
+class Credentials(BaseModel):
+    name: str = ""
+    password: str = ""
+
+
+class Signup(Credentials):
+    adult: bool = False
+
+
+class Recover(BaseModel):
+    name: str = ""
+    recovery: str = ""
+    password: str = ""
+
+
+class Password(BaseModel):
+    password: str = ""
+
+
+def bearer(request: Request) -> str | None:
+    header = request.headers.get("authorization", "")
+    return header[7:].strip() if header[:7].lower() == "bearer " else None
+
+
+async def signed_in(request: Request) -> dict:
+    account = await asyncio.to_thread(store().session, bearer(request))
+    if account is None:
+        raise HTTPException(401, "Connecte-toi d'abord.")
+    return account
+
+
+async def hashing(function, *args):
+    """Le hachage des mots de passe prend du temps : hors de la boucle des tables."""
+    return await asyncio.get_running_loop().run_in_executor(HASHING, function, *args)
+
+
+async def account_call(function, *args):
+    try:
+        return await hashing(function, *args)
+    except AccountError as error:
+        raise HTTPException(400, str(error)) from None
+
+
+@app.post("/api/account/signup")
+async def signup(data: Signup, request: Request):
+    ip = client_ip(request)
+    if SIGNUPS.full(ip):
+        raise HTTPException(429, "Beaucoup de comptes créés depuis ici. Réessaie plus tard.")
+    account, token, recovery = await account_call(store().signup, data.name, data.password, data.adult)
+    SIGNUPS.add(ip)
+    return {"account": account, "token": token, "recovery": recovery}
+
+
+@app.post("/api/account/login")
+async def login(data: Credentials, request: Request):
+    ip, key = client_ip(request), name_key(data.name[:40])
+    if LOGINS.full(ip) or NAME_TRIES.full(key):
+        raise HTTPException(429, "Trop d'essais. Réessaie dans quelques minutes.")
+    LOGINS.add(ip)
+    try:
+        account, token = await hashing(store().login, data.name, data.password)
+    except AccountError as error:
+        NAME_TRIES.add(key)
+        raise HTTPException(400, str(error)) from None
+    return {"account": account, "token": token}
+
+
+@app.post("/api/account/recover")
+async def recover(data: Recover, request: Request):
+    ip, key = client_ip(request), name_key(data.name[:40])
+    if RECOVERIES.full(ip) or NAME_TRIES.full(key):
+        raise HTTPException(429, "Trop d'essais. Réessaie plus tard.")
+    RECOVERIES.add(ip)
+    try:
+        account, token, recovery = await hashing(store().recover, data.name, data.recovery, data.password)
+    except AccountError as error:
+        NAME_TRIES.add(key)
+        raise HTTPException(400, str(error)) from None
+    return {"account": account, "token": token, "recovery": recovery}
+
+
+@app.post("/api/account/logout")
+async def logout(request: Request):
+    await asyncio.to_thread(store().logout, bearer(request))
+    return {}
+
+
+@app.get("/api/account")
+async def profile(request: Request):
+    account = await signed_in(request)
+    return await asyncio.to_thread(store().profile, account["id"])
+
+
+@app.post("/api/account/delete")
+async def delete_account(data: Password, request: Request):
+    account = await signed_in(request)
+    ip = client_ip(request)
+    if LOGINS.full(ip):
+        raise HTTPException(429, "Trop d'essais. Réessaie dans quelques minutes.")
+    LOGINS.add(ip)
+    await account_call(store().delete, account["id"], data.password)
+    # Les tables en cours oublient ce compte : la partie ne sera pas gardée.
+    for room in rooms.values():
+        for member in room.members.values():
+            if member.account == account["id"]:
+                member.account = None
+    return {}
+
+
+# ---------- Entraîneur ----------
 
 
 @app.get("/api/train")
@@ -192,15 +344,21 @@ async def serve(ws: WebSocket, ip: str):
             if room is None:
                 WRONG_CODES.add(ip)
                 raise PokerError("Cette table n'existe pas ou n'existe plus.")
+            account = None
+            if hello.get("session"):
+                account = await asyncio.to_thread(store().session, hello["session"])
             member = room.find_by_token(hello.get("token"))
             if member is None:
-                if not hello.get("name"):
+                if account is None and not hello.get("name"):
                     await ws.send_json({"type": "need_name"})
                     await ws.close()
                     return
-                if hello.get("adult") is not True:
+                # Avec un compte, l'âge a été déclaré à l'inscription et le pseudo est celui du compte.
+                if account is None and hello.get("adult") is not True:
                     raise PokerError("L'app est réservée aux adultes.")
-                member = room.join(hello["name"])
+                member = room.join(account["name"] if account else hello["name"])
+            if account and member.account is None and not member.bot:
+                member.account = account["id"]
         except (PokerError, asyncio.TimeoutError) as error:
             text = str(error) or "Connexion trop lente."
             await ws.send_json({"type": "fatal", "message": text})
@@ -245,6 +403,11 @@ async def invitation(code: str):
 
 @app.get("/entrainement")
 async def training_page():
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/compte")
+async def account_page():
     return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
 
