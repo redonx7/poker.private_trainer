@@ -4,6 +4,7 @@ import asyncio
 import random
 import secrets
 import time
+import unicodedata
 from datetime import datetime
 
 from . import bots
@@ -38,6 +39,19 @@ SETTINGS = {
 
 def new_code() -> str:
     return "".join(secrets.choice(CODE_LETTERS) for _ in range(6))
+
+
+def clean_name(name) -> str:
+    """Un pseudo lisible : sans caractère invisible ni accents empilés."""
+    kept = []
+    for char in unicodedata.normalize("NFC", str(name)):
+        kind = unicodedata.category(char)
+        if kind[0] == "C":
+            continue  # contrôle, format (dont l'inversion du sens d'écriture), non attribué
+        if kind == "Mn" and kept and unicodedata.category(kept[-1]) == "Mn":
+            continue  # un seul signe ajouté par lettre
+        kept.append(char)
+    return " ".join("".join(kept).split())[:14]
 
 
 def check_settings(changes: dict, current: dict | None = None) -> dict:
@@ -132,7 +146,7 @@ class Room:
     # ---------- Arrivées et départs ----------
 
     def join(self, name: str, bot: bool = False) -> Member:
-        name = " ".join(str(name).split())[:14]
+        name = clean_name(name)
         if not name:
             raise PokerError("Choisis un pseudo.")
         if self.sng and self.state == "playing":

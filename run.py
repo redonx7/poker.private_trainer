@@ -13,4 +13,4 @@ if __name__ == "__main__":
     if lan_address():
         print(f"  Sur le même Wi-Fi    : http://{lan_address()}:{port}")
     print("  Pour arrêter         : Ctrl + C\n")
-    uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
+    uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning", ws_max_size=4096)

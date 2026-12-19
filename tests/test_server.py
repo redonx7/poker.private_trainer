@@ -1,18 +1,23 @@
 """Tests du serveur : de vrais messages, comme ceux des téléphones."""
 
 import asyncio
+import contextlib
 
 import pytest
+from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
 
 from poker import server
 from poker.engine import PokerError
-from poker.room import Room
+from poker.room import Room, clean_name
 
 
 @pytest.fixture
 def client():
     server.rooms.clear()
+    server.CREATIONS.reset()
+    server.WRONG_CODES.reset()
+    server.sockets_per_ip.clear()
     with TestClient(server.app) as test_client:
         yield test_client
 
@@ -388,3 +393,71 @@ def test_time_bank_is_only_used_after_the_normal_time():
         assert not first.away and first.timeouts == 0
 
     play(scenario)
+
+
+def test_room_creation_is_limited_per_address(client):
+    for _ in range(server.CREATIONS.limit):
+        assert client.post("/api/rooms", json={}).status_code == 200
+    refused = client.post("/api/rooms", json={})
+    assert refused.status_code == 429 and "minutes" in refused.json()["detail"]
+
+
+def test_wrong_codes_are_limited_per_address(client):
+    code = client.post("/api/rooms", json={}).json()["code"]
+    for _ in range(server.WRONG_CODES.limit):
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"code": "ZZZZZZ", "name": "A", "adult": True})
+            assert ws.receive_json()["type"] == "fatal"
+    # Même le bon code est refusé un moment : deviner un code ne paie plus.
+    with client.websocket_connect("/ws") as ws:
+        message = ws.receive_json()
+        assert message["type"] == "fatal" and "codes faux" in message["message"]
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"code": code, "name": "A", "adult": True})
+        assert ws.receive_json()["type"] == "fatal"
+
+
+def test_message_flood_closes_the_connection(client):
+    code = client.post("/api/rooms", json={}).json()["code"]
+    with client.websocket_connect("/ws") as ws:
+        join(ws, code, "Ana")
+        for _ in range(server.MESSAGE_BURST * 2):
+            ws.send_json({"type": "vote"})
+        with pytest.raises(WebSocketDisconnect) as closed:
+            for _ in range(500):
+                ws.receive_json()
+        assert closed.value.code == 1008
+
+
+def test_too_many_connections_from_one_address(client):
+    with contextlib.ExitStack() as stack:
+        for _ in range(server.MAX_SOCKETS_PER_IP):
+            stack.enter_context(client.websocket_connect("/ws"))
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect("/ws"):
+                pass
+    assert not server.sockets_per_ip
+
+
+def test_unused_rooms_are_cleaned_sooner(client):
+    used = client.post("/api/rooms", json={}).json()["code"]
+    unused = client.post("/api/rooms", json={}).json()["code"]
+    server.rooms[used].join("Ana")
+    for room in server.rooms.values():
+        room.empty_since -= server.UNUSED_ROOM_LIFETIME + 1
+    server.clean_rooms()
+    assert used in server.rooms and unused not in server.rooms
+
+
+def test_security_headers_and_private_lan_address(client):
+    page = client.get("/")
+    assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+    assert page.headers["x-content-type-options"] == "nosniff"
+    assert client.get("/api/lan").json() == {"address": None}  # pas depuis cet ordinateur
+
+
+def test_names_are_cleaned():
+    assert clean_name("  Ana\u202e\u200b   Lou ") == "Ana Lou"
+    assert clean_name("e\u0301\u0301\u0301\u0301") == "é\u0301"
+    assert clean_name("\x00\x07") == ""
+    assert clean_name("Léa 🃏") == "Léa 🃏"
