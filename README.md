@@ -17,7 +17,7 @@ python run.py
 
 Sous Windows, remplace les deux premières lignes par `py -m venv .venv` et `.venv\Scripts\activate`.
 
-Ouvre `http://localhost:8000`, crée une table et partage le lien. Les téléphones doivent être sur le même Wi-Fi que l'ordinateur. S'ils n'arrivent pas à se connecter, autorise Python dans le pare-feu.
+Ouvre `http://localhost:8000`, crée une table et partage le lien. Les téléphones doivent être sur le même Wi-Fi que l'ordinateur. S'ils n'arrivent pas à se connecter, autorise Python dans le pare-feu. Sous Linux avec ufw (Omarchy, Ubuntu…), ouvre le port à ton réseau local seulement : `sudo ufw allow from 192.168.1.0/24 to any port 8000 proto tcp` (ton réseau est donné par `ip -4 addr`). Un Wi-Fi invité ou d'école isole souvent les appareils entre eux : utilise alors celui de la box.
 
 **Essayer tout seul :** crée une table, puis touche « Ajouter un bot » dans le salon. Pendant la partie, l'hôte peut aussi en ajouter ou en retirer depuis le Menu. Chaque bot a un style (solide, prudent, agressif ou curieux) : il ouvre selon sa place, joue tapis ou couche quand il lui reste peu de jetons et estime ses chances sans jamais voir les cartes des autres. En partie libre, les bots reprennent des jetons gratuits quand ils n'en ont plus. Ils ne jouent jamais sans au moins un humain présent.
 
