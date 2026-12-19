@@ -63,6 +63,8 @@ let dealCursor = 0; // heure de la dernière carte prévue
 let settleUntil = 0; // fin de toutes les animations en cours
 let settleTimer = null;
 let settling = false; // des cartes sont encore en route : on cache le résultat
+let revealDone = 0; // après un tapis : fin du retournement des mains montrées (ms)
+let oddsTimers = []; // les mises à jour des chances, carte après carte
 let freshView = true; // après une connexion, rien n'est animé
 
 // ---------- Petits outils ----------
@@ -568,6 +570,7 @@ function scheduleDeals(table) {
     faceUp.clear();
     dealHand = table.hand_no;
     dealCursor = 0;
+    revealDone = 0;
   }
   const instant = freshView || reducedMotion;
   freshView = false;
@@ -614,7 +617,10 @@ function scheduleDeals(table) {
         revealed = true;
       });
     }
-    if (revealed) dealCursor = revealAt + FLIP_TIME + RUNOUT_PAUSE;
+    if (revealed) {
+      revealDone = revealAt + FLIP_TIME;
+      dealCursor = revealDone + RUNOUT_PAUSE;
+    }
   };
   if (runoutFrom !== null && runoutFrom !== undefined) {
     queue(boardKeys.slice(0, runoutFrom), BOARD_GAP);
@@ -880,6 +886,79 @@ document.addEventListener("pointerdown", (event) => {
   }
 });
 
+// ---------- Chances pendant un tapis ----------
+
+// « 62 % » ; sous 1 % ou au-dessus de 99 %, une main n'est ni morte ni gagnée d'avance.
+function oddsText(value) {
+  if (value > 0 && value < 1) return "< 1 %";
+  if (value > 99 && value < 100) return "> 99 %";
+  return `${Math.round(value)} %`;
+}
+
+// Les chances de chaque main pour les cartes du tableau déjà posées, une fois les mains retournées.
+function oddsLine() {
+  const { table } = state;
+  const lines = table.phase === "showdown" && settling ? table.result.odds : null;
+  const now = Date.now();
+  if (!lines || now < revealDone) return null;
+  const landed = table.board.filter((_, i) => (deals.get(cardKey(table.hand_no, "board", i)) ?? 0) + DEAL_TIME <= now).length;
+  return lines[landed] ?? null;
+}
+
+// Sous chaque main montrée, le pourcentage remplace « All-in » et change à chaque carte.
+function tickOdds() {
+  const line = oddsLine();
+  if (!line) return;
+  const top = Math.max(...Object.values(line));
+  for (const tag of document.querySelectorAll("[data-odds]")) {
+    const value = line[tag.dataset.odds];
+    if (value === undefined) continue;
+    let pill = tag.querySelector(".chance");
+    if (!pill) {
+      pill = h("span", { class: "chance" });
+      tag.replaceChildren(pill);
+    }
+    const text = oddsText(value);
+    pill.className = ["chance", value === top && "lead", value === 0 && "dead"].filter(Boolean).join(" ");
+    pill.style.setProperty("--p", `${value}%`);
+    pill.title = `${text} de chances de gagner`;
+    if (pill.textContent !== text) {
+      if (pill.textContent && !reducedMotion) pill.animate([{ transform: "scale(1.25)" }, { transform: "none" }], { duration: 300, easing: "ease-out" });
+      pill.textContent = text;
+    }
+  }
+}
+
+// Une mise à jour à la fin du retournement, puis à chaque carte qui se pose.
+function scheduleOdds(table) {
+  oddsTimers.forEach(clearTimeout);
+  oddsTimers = [];
+  if (table.phase !== "showdown" || !table.result.odds || !settling) return;
+  const now = Date.now();
+  const landings = table.board.map((_, i) => (deals.get(cardKey(table.hand_no, "board", i)) ?? 0) + DEAL_TIME);
+  for (const at of new Set([revealDone, ...landings])) {
+    if (at > now) oddsTimers.push(setTimeout(() => state?.state === "playing" && tickOdds(), at - now + 15));
+  }
+}
+
+const oddsTag = (player) => {
+  const odds = state.table.phase === "showdown" && settling ? state.table.result.odds : null;
+  return odds?.some((line) => line && player.pid in line) ? { "data-odds": player.pid } : {};
+};
+
+// Après un tapis : gagner avec peu de chances au départ, ça se remarque.
+function comebackNote(result) {
+  const start = result.odds?.[result.runout_from];
+  const end = result.odds?.[5];
+  if (!start || !end) return null;
+  const pid = Object.keys(end).find((key) => end[key] === 100);
+  if (!pid || start[pid] > 25) return null;
+  const player = state.table.players.find((p) => p.pid === pid);
+  if (!player) return null;
+  return h("span", { class: "comeback" },
+    `Retournement : ${player.team_name || player.name} n'avait que ${oddsText(start[pid])} au moment du tapis`);
+}
+
 // ---------- Table ----------
 
 const showResult = () => state.table.phase === "showdown" && !settling;
@@ -995,7 +1074,7 @@ function seat(player, spot, dealt) {
       h("div", { class: "plate" },
         h("div", { class: "name" }, player.name),
         h("div", { class: "stack-size" }, stackText(player))),
-      h("div", { class: `tag ${tagClass(player)}` }, playerTag(player)),
+      h("div", { class: `tag ${tagClass(player)}`, ...oddsTag(player) }, playerTag(player)),
       player.seat === state.table.button && h("div", { class: "dealer", title: "Bouton" }, "D")),
     betView(player, betSpot(spot)),
   ];
@@ -1016,7 +1095,7 @@ function mySeat(me, dealt) {
       avatar(me, [table.turn === me.pid && ring(), bubble(me.pid)]),
       h("div", { class: "who" }, h("div", { class: "name" }, me.name), h("div", { class: "stack-size" }, stackText(me))),
       me.seat === table.button && h("div", { class: "dealer", title: "Tu as le bouton" }, "D")),
-    h("div", { class: `tag ${live ? "" : tagClass(me)}` }, hand));
+    h("div", { class: `tag ${live ? "" : tagClass(me)}`, ...oddsTag(me) }, hand));
 }
 
 function potView() {
@@ -1028,10 +1107,12 @@ function potView() {
 
 function centerMessage() {
   const { phase, result } = state.table;
-  if (state.paused && !settling) return h("p", { class: "message" }, "Pause : il faut 2 joueurs présents avec des jetons.");
-  if (phase !== "showdown" || settling) return null;
+  if (settling) return null;
+  // Le gagnant de la dernière main reste affiché, même si la partie se met en pause ensuite.
+  if (phase !== "showdown") return state.paused ? h("p", { class: "message" }, "Pause : il faut 2 joueurs présents avec des jetons.") : null;
   return h("p", { class: "message" }, result.winners.map((w, index) =>
-    [index > 0 && h("br"), h("b", {}, w.name), ` ${many(w.name) ? "gagnent" : "gagne"} ${chips(w.amount)}`, w.hand && ` · ${w.hand.toLowerCase()}`]));
+    [index > 0 && h("br"), h("b", {}, w.name), ` ${many(w.name) ? "gagnent" : "gagne"} ${chips(w.amount)}`, w.hand && ` · ${w.hand.toLowerCase()}`]),
+    comebackNote(result));
 }
 
 // À l'abattage, les 5 cartes gagnantes ressortent et les autres s'effacent.
@@ -1069,6 +1150,7 @@ function showGame() {
   const before = captureBets();
 
   scheduleDeals(table);
+  scheduleOdds(table);
   const best = bestCards();
   const moving = [];
   const dealt = (value, owner, index) => {
@@ -1103,6 +1185,7 @@ function showGame() {
   if (focused) document.getElementById(focused)?.focus();
   fillHistory();
   tickClocks();
+  tickOdds();
 }
 
 // ---------- Actions ----------

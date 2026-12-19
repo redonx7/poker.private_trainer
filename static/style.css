@@ -421,6 +421,25 @@ input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--accent);
   white-space: normal;
   line-height: 1.2;
 }
+/* Pendant un tapis : les chances de chaque main, carte après carte. */
+@property --p { syntax: "<percentage>"; inherits: false; initial-value: 0%; }
+.chance {
+  display: inline-block;
+  min-width: 44px;
+  padding: 1px 7px;
+  border: 1px solid rgb(224 168 74 / .45);
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgb(224 168 74 / .38) var(--p), rgb(18 22 25 / .92) var(--p));
+  color: var(--text);
+  font: 700 .74rem/1.35 var(--sans);
+  text-align: center;
+  white-space: nowrap;
+  transition: --p .6s ease-out, opacity .3s;
+}
+.chance.lead { border-color: var(--accent); color: #fff; }
+.chance.dead { opacity: .5; }
+.me .chance { min-width: 56px; font-size: .86rem; }
+.message .comeback { display: block; margin-top: 4px; color: var(--hot); font-size: .78rem; font-weight: 600; }
 .tag.accent, .tag.win { color: var(--accent); font-weight: 700; }
 .tag.shown { color: var(--text); }
 .tag.hot { color: var(--hot); font-weight: 700; }

@@ -211,6 +211,7 @@ class TournamentRoom(Room):
         if self.state == "playing" and not self.table.hand_running and not self.retired:
             self.tournament.hand_over(self)
         self._schedule()
+        self._start_odds()
         await asyncio.gather(*(self.send(m, self.view(m)) for m in self._sockets()))
 
     def view(self, member: Member) -> dict:

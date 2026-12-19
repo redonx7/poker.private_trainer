@@ -8,7 +8,7 @@ import time
 import unicodedata
 from datetime import datetime
 
-from . import bots, levels, review
+from . import bots, levels, odds, review
 from .blindbluff import BlindBluffTable
 from .duo import TEAM_LABELS, TEAMS, DuoTable, team_name
 from .engine import PokerError, Table
@@ -158,6 +158,8 @@ class Room:
         self._review_task: asyncio.Task | None = None
         self._advice_task: asyncio.Task | None = None  # le conseil d'un bot allié
         self._advice_key = None
+        self._odds_task: asyncio.Task | None = None  # les chances d'un tapis, en calcul
+        self._odds_for = None  # le résultat de main dont les chances sont calculées
         # Le bilan de chaque compte, donné au serveur à la fin de la partie (voir server.py).
         self.on_result = None  # fonction (compte, bilan)
         self._results = None
@@ -771,6 +773,35 @@ class Room:
             self._report()
             await self.update()
 
+    # ---------- Chances pendant un tapis ----------
+
+    def _start_odds(self):
+        """Après un tapis, calcule à côté les chances de chaque main, carte après carte.
+
+        Le résultat de la main part tout de suite ; les chances suivent dès
+        qu'elles sont prêtes, avant que le reste du tableau ne finisse de sortir.
+        """
+        table = self.table
+        result = table.result
+        if table.phase != "showdown" or not result or result.get("runout_from") is None:
+            return
+        if self._odds_for is result or not self._sockets():
+            return
+        self._odds_for = result
+        hands = {p.pid: list(p.cards) for p in table.players.values() if p.live}
+        self._odds_task = asyncio.create_task(self._compute_odds(result, hands, list(table.board)))
+
+    async def _compute_odds(self, result: dict, hands: dict, board: list):
+        try:
+            found = await asyncio.to_thread(odds.runout, hands, board, result["runout_from"])
+        except Exception:
+            logging.exception("Les chances du tapis de la table %s n'ont pas pu être calculées", self.code)
+            return
+        if self.closed or self.table.result is not result:
+            return  # la main suivante a déjà commencé
+        result["odds"] = found
+        await self.update()
+
     @property
     def reviewing(self) -> bool:
         return self._review_task is not None and not self._review_task.done()
@@ -987,6 +1018,7 @@ class Room:
             self.clock.stop()
         self._schedule()
         self._schedule_advice()
+        self._start_odds()
         await asyncio.gather(*(self.send(m, self.view(m)) for m in self._sockets()))
 
     def _paused(self) -> bool:
@@ -1070,6 +1102,12 @@ class Room:
                 "hands": {pid: text for t, text in result["hands"].items() for pid in self.teams.get(t, [])},
                 "best": {captains.get(t) or t: cards for t, cards in result["best"].items()},
             }
+            if result.get("odds"):
+                # Les chances de l'équipe s'affichent chez les deux alliés, comme sa main.
+                view["result"]["odds"] = [
+                    stage and {pid: value for t, value in stage.items() for pid in self.teams.get(t, [])}
+                    for stage in result["odds"]
+                ]
         return view
 
     def view(self, member: Member) -> dict:
@@ -1139,6 +1177,6 @@ class Room:
             # Personne n'a terminé la partie : chacun garde quand même le bilan de ce qu'il a joué.
             for account, result in self._game_results().values():
                 self._give_result(account, {**result, "accuracy": None})
-        for task in (self._timer, self._host_timer, self._review_task, self._advice_task):
+        for task in (self._timer, self._host_timer, self._review_task, self._advice_task, self._odds_task):
             if task:
                 task.cancel()

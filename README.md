@@ -57,6 +57,7 @@ python -m pytest
 | `poker/structure.py` | Blinds qui montent : niveaux et vitesses |
 | `poker/room.py` | Table privée : joueurs, spectateurs, minuteur, sit and go, revanche, équipes et conseils du 2 contre 2 |
 | `poker/preflop.py` | Classement des 169 mains de départ, fourchettes, calcul des chances |
+| `poker/odds.py` | Chances de gagner de chaque main pendant un tapis, carte après carte |
 | `poker/review.py` | Review : rejoue chaque main et note les cas clairs. Tous les seuils sont en haut du fichier |
 | `poker/trainer.py` | Entraîneur : situations tirées au hasard, notées par la review |
 | `poker/bots.py` | Stratégie et styles des bots ajoutés depuis l'interface |
@@ -67,7 +68,7 @@ python -m pytest
 | `poker/limits.py` | Compteurs des freins contre les abus |
 | `poker/server.py` | Serveur web, messages, comptes, freins contre les abus, en-têtes de sécurité |
 | `static/` | Interface (HTML, CSS, JavaScript) |
-| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff, du 2 contre 2, des comptes, des sauvegardes, des tournois, des niveaux et des surnoms |
+| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff, du 2 contre 2, des comptes, des sauvegardes, des tournois, des niveaux et des surnoms, des chances pendant un tapis |
 | `bots.py` | Bots externes, pour tester le réseau |
 | `Dockerfile`, `docker-compose.yml`, `deploy/` | Mise en ligne, voir [DEPLOIEMENT.md](DEPLOIEMENT.md) |
 
@@ -155,6 +156,17 @@ Il faut un compte. Ces règles sont des choix, faciles à changer dans `poker/le
 - Un nouveau niveau ou un nouveau surnom est annoncé à la fin de la partie.
 - Les parties jouées avant les niveaux comptent pour les mains, pas pour la précision : le détail de leur review n'a pas été gardé.
 
+### Chances pendant un tapis
+
+Comme à la télé : quand plus personne ne peut miser, les mains encore en jeu se retournent, puis chacune affiche ses chances de gagner. Le pourcentage change à chaque carte du tableau qui se pose. Les règles sont dans `poker/odds.py` :
+
+- Le calcul n'utilise que les cartes montrées : les mains retournées et le tableau. Les cartes des joueurs couchés restent inconnues, sinon les chances trahiraient ce qu'ils avaient jeté.
+- Une égalité compte pour une part de chacun. Avec des pots secondaires, c'est la chance d'avoir la meilleure main.
+- À partir du flop, le calcul est exact. Avant, il se fait par tirages au hasard : à 0,3 % près avant le flop. Un tirage ne prouve pas qu'une main est morte : il affiche « < 1 % », jamais 0.
+- Le calcul se fait à côté de la table, sans la ralentir : le résultat part tout de suite, les chances le suivent.
+- En 2 contre 2, les deux alliés affichent les chances de leur équipe. Blind Bluff n'a pas de tableau, donc pas de chances.
+- Qui gagne avec 25 % ou moins au moment du tapis a droit à un « Retournement » sous le résultat.
+
 ## Roadmap
 
 Durées estimées pour une personne seule, à temps partiel.
@@ -240,6 +252,16 @@ Sans abonnement pour l'instant.
 - [x] Blind Bluff : de 2 à 6 joueurs, un seul tour de mise, bots compris
 - [x] Tournois : un par jour, tables de 6 équilibrées, inscription avec un compte, page de suivi, place gardée dans le bilan
 - [ ] Saisons
+
+### Tâches de la V3
+
+Sans abonnement, sans stores et sans vocal : sur téléphone, le micro ne marche qu'en HTTPS.
+
+- [x] Chances pendant un tapis : le pourcentage de chaque main, carte après carte
+- [ ] Adversaires à personnalité dans l'entraîneur : des personnages inventés, chacun avec un style de jeu réel
+- [ ] Skins : tapis, dos de cartes, jeux de cartes et jetons, certains libres, les plus beaux gagnés en jouant
+- [ ] Avatars dessinés et photos de profil
+- [ ] Emotes spéciales et animations évolutives
 
 ## Technique
 
