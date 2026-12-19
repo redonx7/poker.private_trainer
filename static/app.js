@@ -6,19 +6,21 @@ const app = document.getElementById("app");
 const SUITS = { c: "♣", d: "♦", h: "♥", s: "♠" };
 const SUIT_NAMES = { c: "trèfle", d: "carreau", h: "cœur", s: "pique" };
 const RANKS = { T: "10" }; // J, Q, K et A s'affichent tels quels
-const PAUSE_AFTER = 2 * 60 * 60 * 1000; // pause proposée après 2 heures
+const SPEEDS = { 3: "Hyper", 5: "Turbo", 10: "Normal" };
 
-// Place des adversaires autour de la table, en % (selon leur nombre).
+// Place des adversaires autour de la table, en % (selon leur nombre), dans
+// l'ordre du jeu : le premier est à ta gauche. Toi, tu es en bas au centre.
 const SEATS = {
-  1: [[50, 13]],
-  2: [[22, 15], [78, 15]],
-  3: [[13, 42], [50, 13], [87, 42]],
-  4: [[13, 58], [27, 14], [73, 14], [87, 58]],
-  5: [[13, 70], [13, 33], [50, 13], [87, 33], [87, 70]],
-  6: [[13, 78], [13, 45], [30, 13], [70, 13], [87, 45], [87, 78]],
-  7: [[13, 84], [13, 57], [13, 30], [50, 12], [87, 30], [87, 57], [87, 84]],
-  8: [[13, 87], [13, 61], [13, 35], [32, 12], [68, 12], [87, 35], [87, 61], [87, 87]],
+  1: [[50, 9]],
+  2: [[14, 30], [86, 30]],
+  3: [[12, 60], [50, 9], [88, 60]],
+  4: [[12, 60], [26, 10], [74, 10], [88, 60]],
+  5: [[12, 68], [12, 31], [50, 9], [88, 31], [88, 68]],
+  6: [[12, 71], [12, 33], [30, 9], [70, 9], [88, 33], [88, 71]],
+  7: [[11, 78], [11, 55], [11, 31], [50, 9], [89, 31], [89, 55], [89, 78]],
+  8: [[11, 78], [11, 55], [11, 31], [30, 9], [70, 9], [89, 31], [89, 55], [89, 78]],
 };
+const MY_BET = [50, 70];
 
 let socket = null;
 let state = null;
@@ -27,6 +29,8 @@ let retries = 0;
 let quitting = false;
 let raise = { turn: null, amount: 0 };
 let startedAt = Date.now();
+let turnDeadline = 0; // heure (ms) de la fin du compte à rebours affiché
+let levelDeadline = 0; // heure (ms) du prochain niveau de blinds
 
 // Distribution : les cartes arrivent une par une depuis le paquet.
 const DEAL_GAP = 140; // ms entre deux cartes de joueur
@@ -58,9 +62,23 @@ function h(tag, props = {}, ...children) {
     else if (key in element) element[key] = value;
     else element.setAttribute(key, value);
   }
-  element.append(...children.flat(Infinity).filter((c) => c !== null && c !== false && c !== undefined));
+  element.append(...children.flat(Infinity).filter((c) => c !== null && c !== false && c !== undefined && c !== ""));
   return element;
 }
+
+function svg(tag, attributes = {}, ...children) {
+  const element = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+  element.append(...children);
+  return element;
+}
+
+const ICONS = {
+  menu: "M4 7h16M4 12h16M4 17h16",
+  history: "M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01",
+  close: "M6 6l12 12M18 6L6 18",
+};
+const icon = (name) => svg("svg", { viewBox: "0 0 24 24", width: 22, height: 22, "aria-hidden": "true", class: "icon-svg" }, svg("path", { d: ICONS[name] }));
 
 const number = (value) => value.toLocaleString("fr-FR");
 const signed = (value) => (value > 0 ? "+" : "") + number(value);
@@ -71,6 +89,7 @@ function chips(value) {
   return `${blinds.toLocaleString("fr-FR", { maximumFractionDigits: 1 })} BB`;
 }
 const plural = (count, word) => `${number(count)} ${word}${count > 1 ? "s" : ""}`;
+const ordinal = (place) => `${place}${place === 1 ? "er" : "e"}`;
 
 // Le stockage peut être bloqué par le navigateur : l'app doit marcher sans.
 const store = {
@@ -80,6 +99,19 @@ const store = {
 };
 
 let inBlinds = store.get("unit") === "bb";
+
+// Les préférences du joueur, gardées sur son téléphone.
+const prefs = {
+  get sound() { return store.get("sound") !== "off"; },
+  get vibrate() { return store.get("vibrate") !== "off"; },
+  get fourColors() { return store.get("colors") === "4"; },
+  get pauseAfter() { const value = store.get("pause"); return value === null ? 120 : Number(value) || 0; },
+};
+
+function applyPrefs() {
+  document.body.classList.toggle("four-colors", prefs.fourColors);
+  sounds.enabled = prefs.sound;
+}
 
 let toastTimer;
 function toast(text) {
@@ -126,6 +158,7 @@ function connect(extra = {}) {
   let finished = false;
   socket = current;
   freshView = true;
+  lastRender = null;
   current.onopen = () => current.send(JSON.stringify({ code, token: store.get(`token-${code}`), ...extra }));
   current.onmessage = (event) => {
     if (quitting || current !== socket) return;
@@ -137,11 +170,14 @@ function connect(extra = {}) {
       retries = 0;
     } else if (data.type === "state") {
       if (!state || state.code !== data.code) freshView = true;
+      const previous = state;
       state = data;
       levelDeadline = Date.now() + (data.level?.next_in ?? 0) * 1000;
+      turnDeadline = Date.now() + data.time_left * 1000;
+      react(previous, data);
       render();
-      tickLevel();
     } else if (data.type === "error") {
+      autoTurn = null;
       toast(data.message);
       render();
     } else if (data.type === "need_name") {
@@ -179,6 +215,24 @@ function leave() {
   goHome("Tu as quitté la table");
 }
 
+// Les sons et vibrations qui accompagnent un nouvel état.
+function react(previous, next) {
+  if (!previous || previous.code !== next.code || next.state !== "playing" || freshView) return;
+  const { table } = next;
+  if (table.turn === next.me && table.actions.fold && previous.turn_id !== next.turn_id) {
+    sounds.turn();
+    if (prefs.vibrate) navigator.vibrate?.([40, 60, 40]);
+  }
+  const now = table.history?.[0];
+  const before = previous.table.history?.[0];
+  if (now && before && now.hand === before.hand && now.actions.length > before.actions.length) {
+    const { action } = now.actions.at(-1);
+    if (action === "fold") sounds.fold();
+    else if (action === "check") sounds.check();
+    else if (["call", "bet", "raise"].includes(action)) sounds.chips();
+  }
+}
+
 // ---------- Accueil ----------
 
 function nameFields() {
@@ -206,6 +260,10 @@ function enter(roomCode, identity) {
   quitting = false;
   startedAt = Date.now();
   connect(identity);
+}
+
+function logo() {
+  return h("div", { class: "logo", "aria-hidden": "true" }, card("As", "tilt-left"), card("Kh", "tilt-right"));
 }
 
 function showHome() {
@@ -236,6 +294,7 @@ function showHome() {
 
   app.replaceChildren(h("div", { class: "page home" },
     h("header", { class: "stack" },
+      logo(),
       h("h1", {}, "Poker entre amis"),
       h("p", { class: "muted" }, "Texas Hold'em, de 2 à 9 joueurs, avec des jetons fictifs.")),
     h("div", { class: "stack" },
@@ -255,7 +314,7 @@ function showJoin() {
     if (identity.valid()) enter(code, identity.read());
   };
   app.replaceChildren(h("form", { class: "page home", onsubmit: join, noValidate: true },
-    h("header", { class: "stack" }, h("h1", {}, "On t'attend à la table"), h("p", { class: "code" }, code)),
+    h("header", { class: "stack" }, logo(), h("h1", {}, "On t'attend à la table"), h("p", { class: "code" }, code)),
     h("div", { class: "stack" }, ...identity.elements, h("button", { class: "main" }, "Rejoindre la table"))));
 }
 
@@ -267,15 +326,6 @@ function showMessage(title, text, button, action) {
 // ---------- Salon ----------
 
 let inviteBase = location.origin;
-
-function status(player) {
-  if (player.bot) return "Bot";
-  if (!player.online) return "Déconnecté";
-  return player.pid === state.host ? "Hôte" : "Prêt";
-}
-
-const SPEEDS = { 3: "Hyper", 5: "Turbo", 10: "Normal" };
-const ordinal = (place) => `${place}${place === 1 ? "er" : "e"}`;
 
 function settingsText(settings) {
   const blinds = settings.mode === "sng" || settings.rising
@@ -296,7 +346,7 @@ function settingsPanel() {
   const { settings } = state;
   const pick = (key) => (value) => send({ type: "settings", [key]: value });
   const sng = settings.mode === "sng";
-  return h("section", { class: "stack" },
+  return h("section", { class: "stack box" },
     h("h2", {}, "Réglages"),
     choice("Mode", [["free", "Partie libre"], ["sng", "Sit and go"]], settings.mode, pick("mode")),
     h("p", { class: "small muted" }, sng
@@ -308,10 +358,17 @@ function settingsPanel() {
     (sng || settings.rising) && choice("Vitesse des blinds", [3, 5, 10].map((v) => [v, `${SPEEDS[v]} · ${v} min`]), settings.level_time, pick("level_time")));
 }
 
+function status(player) {
+  if (player.bot) return "Bot";
+  if (!player.online) return "Déconnecté";
+  return player.pid === state.host ? "Hôte" : "Prêt";
+}
+
 function showLobby() {
   const url = `${inviteBase}/t/${state.code}`;
   const isHost = state.me === state.host;
   const ready = state.table.players.filter((p) => p.online).length;
+  const sng = state.settings.mode === "sng";
   app.replaceChildren(h("div", { class: "page" },
     h("header", { class: "stack" },
       h("h1", {}, "Invite tes amis"),
@@ -319,29 +376,72 @@ function showLobby() {
       h("p", { class: "link small muted" }, url),
       h("button", { onclick: () => share("Rejoins ma table de poker :", url) }, "Partager le lien")),
     h("section", {},
-      h("h2", {}, plural(state.table.players.length, "joueur")),
+      h("h2", {}, `${plural(state.table.players.length, "joueur")}${sng ? " sur 9" : ""}`),
       h("ul", { class: "list" }, state.table.players.map((p) =>
-        h("li", {}, h("span", {}, p.name + (p.pid === state.me ? " (toi)" : "")),
+        h("li", {},
+          h("span", { class: "who" }, avatar(p), h("span", {}, p.name + (p.pid === state.me ? " (toi)" : ""))),
           isHost && p.bot
             ? h("button", { class: "plain danger small", "aria-label": `Retirer ${p.name}`, onclick: () => send({ type: "remove_bot", pid: p.pid }) }, "Retirer")
             : h("span", { class: "small muted" }, status(p))))),
       isHost && state.table.players.length < 9 && h("button", { onclick: () => send({ type: "add_bot" }) }, "Ajouter un bot")),
-    isHost ? settingsPanel() : h("p", { class: "small muted" }, `${state.settings.mode === "sng" ? "Sit and go" : "Partie libre"} : ${settingsText(state.settings)}`),
+    isHost ? settingsPanel() : h("p", { class: "small muted" }, `${sng ? "Sit and go" : "Partie libre"} : ${settingsText(state.settings)}`),
     isHost
-      ? h("button", { class: "main", disabled: ready < 2, onclick: () => send({ type: "start" }) }, ready < 2 ? "Il manque un joueur" : "Commencer la partie")
+      ? h("button", { class: "main", disabled: ready < 2, onclick: () => send({ type: "start" }) }, ready < 2 ? "Il manque un joueur" : sng ? "Lancer le sit and go" : "Commencer la partie")
       : h("p", { class: "muted" }, "L'hôte va lancer la partie."),
     h("button", { class: "plain danger", onclick: leave }, "Quitter la table")));
 }
 
-// ---------- Table ----------
+// ---------- Cartes, avatars et jetons ----------
 
 function card(value, extra = "") {
   if (!value) return h("div", { class: `card down ${extra}`, role: "img", "aria-label": "Carte cachée" });
   const [rank, suit] = value;
   const label = RANKS[rank] || rank;
-  return h("div", { class: `card${"dh".includes(suit) ? " red" : ""} ${extra}`, role: "img", "aria-label": `${label} de ${SUIT_NAMES[suit]}` },
-    h("div", { class: "face" }, label, h("span", {}, SUITS[suit])),
+  return h("div", { class: `card s-${suit}${"dh".includes(suit) ? " red" : ""} ${extra}`, role: "img", "aria-label": `${label} de ${SUIT_NAMES[suit]}` },
+    h("div", { class: "face" }, h("span", { class: "rank" }, label), h("span", { class: "suit" }, SUITS[suit]), h("span", { class: "pip" }, SUITS[suit])),
     h("div", { class: "back" }));
+}
+
+function initials(name) {
+  const words = name.split(" ").filter(Boolean);
+  const parts = words[0] === "Bot" && words.length > 1 ? words.slice(1) : words;
+  return parts.slice(0, 2).map((word) => [...word][0]).join("").toUpperCase() || "?";
+}
+
+// Une couleur stable pour chaque pseudo.
+function hue(name) {
+  let value = 7;
+  for (const char of name) value = (value * 31 + char.codePointAt(0)) % 3600;
+  return value % 360;
+}
+
+function avatar(player, extra = null) {
+  return h("div", { class: `avatar${player.bot ? " bot" : ""}`, style: `--hue:${hue(player.name)}`, "aria-hidden": "true" },
+    h("span", {}, initials(player.name)), extra);
+}
+
+// Le compte à rebours, en cercle autour de l'avatar.
+function ring() {
+  const total = state.time_total || state.turn_time;
+  // Un délai positif : le temps de distribution, avant que le compte à rebours commence.
+  const delay = (state.time_left - total).toFixed(1);
+  return svg("svg", { class: `ring${state.banking ? " bank" : ""}`, viewBox: "0 0 48 48", "aria-hidden": "true" },
+    svg("circle", { cx: 24, cy: 24, r: 22, pathLength: 100, style: `animation-duration:${total}s;animation-delay:${delay}s` }));
+}
+
+const CHIP_COLORS = ["#e8e3d6", "#c8453c", "#2f8a58", "#30353a", "#7a52c2", "#e0a84a"];
+
+// Une petite pile de jetons, plus haute et plus précieuse quand la mise grossit.
+function chipStack(amount, extra = "") {
+  const big = state?.table?.blinds[1] || 20;
+  const ratio = amount / big;
+  const tier = [1, 5, 20, 50, 200].filter((step) => ratio >= step).length;
+  const count = 1 + (ratio >= 3) + (ratio >= 12);
+  const discs = [];
+  for (let i = 0; i < count; i++) {
+    discs.push(h("i", { class: "chip", style: `--c:${CHIP_COLORS[Math.max(0, tier - (count - 1 - i))]};--i:${i}` }));
+  }
+  return h("span", { class: `chip-stack ${extra}` }, discs);
 }
 
 // ---------- Distribution animée ----------
@@ -351,6 +451,7 @@ const cardKey = (hand, owner, index) => `${hand}:${owner}:${index}`;
 function plan(map, key, at) {
   map.set(key, at);
   settleUntil = Math.max(settleUntil, at + (map === flips ? FLIP_TIME : DEAL_TIME));
+  if (map === deals) sounds.card((at - Date.now()) / 1000);
 }
 
 // Prévoit l'heure d'arrivée de chaque nouvelle carte, à la suite des autres.
@@ -450,59 +551,166 @@ function playDeals(items) {
   }
 }
 
-function clock() {
-  // Un délai positif : le temps de distribution, avant que le compte à rebours commence.
-  return h("div", { class: "clock", style: `animation-duration:${state.turn_time}s;animation-delay:${(state.time_left - state.turn_time).toFixed(1)}s` });
+// ---------- Jetons qui bougent ----------
+
+let lastRender = null; // la main, la rue et les mises du dernier affichage
+let paidHand = null; // main dont les gains ont déjà été envoyés aux gagnants
+
+function centerOf(element) {
+  if (!element) return null;
+  const box = element.getBoundingClientRect();
+  return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
 }
+
+function captureBets() {
+  const spots = new Map();
+  for (const bet of document.querySelectorAll(".bet[data-pid]")) {
+    spots.set(bet.dataset.pid, { ...centerOf(bet.querySelector(".chip-stack")), amount: Number(bet.dataset.amount) });
+  }
+  return spots;
+}
+
+// Une pile de jetons qui vole d'un point à un autre, puis disparaît.
+function fly(amount, from, to, delay = 0) {
+  if (!from || !to) return;
+  const ghost = chipStack(amount, "flying");
+  ghost.style.left = `${from.x}px`;
+  ghost.style.top = `${from.y}px`;
+  document.body.append(ghost);
+  const animation = ghost.animate([
+    { transform: "translate(-50%, -50%)" },
+    { transform: `translate(calc(-50% + ${to.x - from.x}px), calc(-50% + ${to.y - from.y}px))` },
+  ], { duration: 450, delay, easing: "cubic-bezier(.3, .6, .3, 1)", fill: "both" });
+  animation.onfinish = animation.oncancel = () => ghost.remove();
+}
+
+function floatGain(amount, at, delay) {
+  if (!at) return;
+  const label = h("div", { class: "gain" }, `+${chips(amount)}`);
+  label.style.left = `${at.x}px`;
+  label.style.top = `${at.y - 28}px`;
+  document.body.append(label);
+  const animation = label.animate([
+    { transform: "translate(-50%, 6px)", opacity: 0 },
+    { transform: "translate(-50%, -4px)", opacity: 1, offset: 0.2 },
+    { transform: "translate(-50%, -30px)", opacity: 0 },
+  ], { duration: 1800, delay, easing: "ease-out", fill: "both" });
+  animation.onfinish = animation.oncancel = () => label.remove();
+}
+
+function moveChips(before, table, instant) {
+  const previous = lastRender;
+  lastRender = {
+    hand: table.hand_no,
+    street: table.board.length,
+    phase: table.phase,
+    bets: new Map(table.players.map((p) => [p.pid, p.bet])),
+  };
+  if (instant || reducedMotion || !previous || previous.hand !== table.hand_no) return;
+  const newStreet = previous.street !== table.board.length || (previous.phase !== table.phase && table.phase === "showdown");
+  if (newStreet) {
+    // Fin du tour de mise : les mises rejoignent le pot.
+    const pot = centerOf(document.querySelector(".pot .chip-stack"));
+    for (const spot of before.values()) fly(spot.amount, spot, pot);
+    return;
+  }
+  // Nouvelle mise : les jetons partent du joueur.
+  for (const bet of document.querySelectorAll(".bet[data-pid]")) {
+    if ((previous.bets.get(bet.dataset.pid) ?? 0) >= Number(bet.dataset.amount)) continue;
+    const from = centerOf(document.querySelector(`[data-player="${bet.dataset.pid}"] .avatar`));
+    const to = centerOf(bet);
+    if (!from || !to) continue;
+    bet.animate([
+      { transform: `translate(calc(-50% + ${from.x - to.x}px), calc(-50% + ${from.y - to.y}px))`, opacity: 0.2 },
+      { transform: "translate(-50%, -50%)", opacity: 1 },
+    ], { duration: 340, easing: "cubic-bezier(.3, .6, .3, 1)" });
+  }
+}
+
+// À l'abattage, une fois les cartes posées, le pot part vers les gagnants.
+function payWinners(table, instant) {
+  if (!showResult() || paidHand === table.hand_no) return;
+  paidHand = table.hand_no;
+  if (instant || reducedMotion) return;
+  const pot = centerOf(document.querySelector(".pot .chip-stack"));
+  table.result.winners.forEach((winner, index) => {
+    const to = centerOf(document.querySelector(`[data-player="${winner.pid}"] .avatar`));
+    fly(winner.amount, pot, to, index * 160);
+    floatGain(winner.amount, to, index * 160 + 350);
+  });
+  if (table.result.winners.some((w) => w.pid === state.me)) sounds.win();
+  else sounds.chips(0.1);
+}
+
+// ---------- Table ----------
 
 const showResult = () => state.table.phase === "showdown" && !settling;
 
-// ---------- Niveau des blinds ----------
-
-let levelDeadline = 0; // heure (ms) du prochain niveau
-
-function levelBadge() {
-  const { level } = state;
-  if (!level) return null;
-  const ante = level.ante ? ` (${chips(level.ante)})` : "";
-  return h("span", { class: "level small", title: "Niveau des blinds" },
-    `Niv. ${level.number} · ${chips(level.blinds[0])}/${chips(level.blinds[1])}${ante}`,
-    level.next && h("span", { class: "level-clock muted" }, ""));
+function topBar() {
+  const { table, level } = state;
+  const notes = [state.alive && `${state.alive} en course`, state.ending && "dernière main"].filter(Boolean);
+  const title = level
+    ? [h("strong", {}, `Niveau ${level.number} · ${chips(level.blinds[0])}/${chips(level.blinds[1])}`,
+        level.ante ? h("span", { class: "ante" }, ` · ante ${chips(level.ante)}`) : null),
+      h("span", { class: "small muted" }, h("span", { class: "level-clock" }), notes.map((note) => ` · ${note}`))]
+    : [h("strong", {}, `Table ${state.code}`),
+      h("span", { class: "small muted" }, `Blinds ${chips(table.blinds[0])}/${chips(table.blinds[1])}`, notes.map((note) => ` · ${note}`))];
+  return h("header", { class: "bar" },
+    h("button", { class: "icon", "aria-label": "Menu", onclick: showMenu }, icon("menu")),
+    h("div", { class: "title" }, title),
+    h("button", { class: "icon", "aria-label": "Historique des mains", onclick: showHistory }, icon("history")));
 }
 
-function tickLevel() {
+function tickClocks() {
   const clock = document.querySelector(".level-clock");
-  if (!clock || !state?.level?.next) return;
-  if (!state.level.running) {
-    clock.textContent = " · en pause";
-    return;
+  const level = state?.level;
+  if (!clock || !level) return;
+  if (!level.next) clock.textContent = "Dernier niveau";
+  else if (!level.running) clock.textContent = "Blinds en pause";
+  else {
+    const seconds = Math.max(0, Math.round((levelDeadline - Date.now()) / 1000));
+    clock.textContent = `Niveau ${level.number + 1} dans ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
   }
-  const seconds = Math.max(0, Math.round((levelDeadline - Date.now()) / 1000));
-  clock.textContent = ` · ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
-setInterval(tickLevel, 1000);
-
-function playerTag(player) {
-  if (showResult() && state.table.result.hands[player.pid]) return state.table.result.hands[player.pid];
-  if (!player.online) return "Déconnecté";
-  if (player.away) return "Absent";
-  if (player.bet) return [`${player.last} `, h("b", {}, chips(player.bet))];
-  if (player.place) return `Éliminé · ${ordinal(player.place)}`;
-  if (!player.in_hand) return player.stack ? "Prochaine main" : "Sans jetons";
-  return player.last;
 }
 
-function plate(player) {
-  const isTurn = state.table.turn === player.pid;
+setInterval(() => {
+  tickClocks();
+  // Les 5 dernières secondes de ton tour font un petit bruit.
+  if (state?.state === "playing" && state.table.turn === state.me && state.table.actions.fold) {
+    const left = (turnDeadline - Date.now()) / 1000;
+    if (left > 0.3 && left <= 5.5) sounds.tick();
+  }
+}, 1000);
+
+function stackText(player) {
   let stack = player.stack;
   if (state.table.phase === "showdown" && settling) {
     // Le gain n'apparaît qu'une fois toutes les cartes posées.
     stack -= state.table.result.winners.find((w) => w.pid === player.pid)?.amount ?? 0;
   }
-  return h("div", { class: "plate" },
-    h("div", { class: "name" }, player.name),
-    h("div", { class: "chips" }, player.all_in || (settling && stack === 0 && player.in_hand && !player.folded) ? "All-in" : chips(stack)),
-    isTurn && clock());
+  if (player.all_in || (settling && stack === 0 && player.in_hand && !player.folded)) return "All-in";
+  return chips(stack);
+}
+
+function playerTag(player) {
+  if (showResult() && state.table.result.hands[player.pid]) return state.table.result.hands[player.pid];
+  if (!player.online) return "Déconnecté";
+  if (player.away) return "Absent";
+  if (player.place) return `Éliminé · ${ordinal(player.place)}`;
+  if (!player.in_hand) return player.stack ? "Prochaine main" : "Sans jetons";
+  if (state.table.turn === player.pid && state.banking) return "Réserve de temps";
+  return player.last;
+}
+
+function tagClass(player) {
+  if (showResult()) {
+    if (state.table.result.winners.some((w) => w.pid === player.pid)) return "win";
+    if (state.table.result.hands[player.pid]) return "shown";
+  }
+  if (!player.online || player.away) return "warn";
+  if (player.all_in || player.last === "All-in") return "hot";
+  if (["Bet", "Raise"].includes(player.last)) return "accent";
+  return "";
 }
 
 function seatClass(player) {
@@ -514,13 +722,55 @@ function seatClass(player) {
   ].filter(Boolean).join(" ");
 }
 
-function seat(player, [x, y], dealt) {
-  const cards = player.in_hand && !player.folded
-    ? h("div", { class: `cards${player.cards ? " shown" : ""}` }, (player.cards || [null, null]).map((c, i) => dealt(c, player.pid, i)))
-    : h("div", { class: "cards" });
-  return h("div", { class: `seat ${seatClass(player)}`, style: `left:${x}%;top:${y}%` },
-    cards, plate(player), h("div", { class: "tag" }, playerTag(player)),
-    player.seat === state.table.button && h("div", { class: "dealer", title: "Bouton" }, "D"));
+function betSpot([x, y]) {
+  if (y < 20) return [x, y + 15]; // en haut : sous le joueur
+  return [x < 50 ? x + 17 : x - 17, y]; // sur les côtés : vers le centre
+}
+
+function betView(player, [x, y]) {
+  if (!player.bet) return null;
+  return h("div", { class: "bet", style: `left:${x}%;top:${y}%`, "data-pid": player.pid, "data-amount": player.bet },
+    chipStack(player.bet), h("span", { class: "amount" }, chips(player.bet)));
+}
+
+function seat(player, spot, dealt) {
+  if (!spot) return null;
+  const [x, y] = spot;
+  const side = y < 20 ? "top" : x < 50 ? "left" : "right";
+  const playing = player.in_hand && !player.folded;
+  const cards = playing ? (player.cards || [null, null]).map((c, i) => dealt(c, player.pid, i)) : [];
+  return [
+    h("div", { class: `seat side-${side} ${seatClass(player)}`, style: `left:${x}%;top:${y}%`, "data-player": player.pid },
+      h("div", { class: `cards${player.cards ? " shown" : ""}` }, cards),
+      avatar(player, state.table.turn === player.pid && ring()),
+      h("div", { class: "plate" },
+        h("div", { class: "name" }, player.name),
+        h("div", { class: "stack-size" }, stackText(player))),
+      h("div", { class: `tag ${tagClass(player)}` }, playerTag(player)),
+      player.seat === state.table.button && h("div", { class: "dealer", title: "Bouton" }, "D")),
+    betView(player, betSpot(spot)),
+  ];
+}
+
+function mySeat(me, dealt) {
+  const { table } = state;
+  const cards = me.cards && me.in_hand ? me.cards.map((c, i) => dealt(c, me.pid, i)) : [];
+  const live = me.in_hand && !me.folded;
+  const hand = live && table.my_hand && !showResult() && !settling ? table.my_hand : playerTag(me);
+  return h("section", { class: `me ${seatClass(me)}`, "aria-label": "Ton jeu", "data-player": me.pid },
+    h("div", { class: "cards" }, cards),
+    h("div", { class: "plate" },
+      avatar(me, table.turn === me.pid && ring()),
+      h("div", { class: "who" }, h("div", { class: "name" }, me.name), h("div", { class: "stack-size" }, stackText(me))),
+      me.seat === table.button && h("div", { class: "dealer", title: "Tu as le bouton" }, "D")),
+    h("div", { class: `tag ${live ? "" : tagClass(me)}` }, hand));
+}
+
+function potView() {
+  const { table } = state;
+  const amount = table.phase === "showdown" ? table.result.pot : table.pot;
+  if (!amount) return h("div", { class: "pot empty" });
+  return h("div", { class: "pot" }, chipStack(amount), h("span", {}, `Pot ${chips(amount)}`));
 }
 
 function centerMessage() {
@@ -528,7 +778,15 @@ function centerMessage() {
   if (state.paused && !settling) return h("p", { class: "message" }, "Pause : il faut 2 joueurs présents avec des jetons.");
   if (phase !== "showdown" || settling) return null;
   return h("p", { class: "message" }, result.winners.map((w, index) =>
-    [index > 0 && h("br"), h("b", {}, w.name), ` gagne ${chips(w.amount)}`, w.hand && ` (${w.hand.toLowerCase()})`]));
+    [index > 0 && h("br"), h("b", {}, w.name), ` gagne ${chips(w.amount)}`, w.hand && ` · ${w.hand.toLowerCase()}`]));
+}
+
+// À l'abattage, les 5 cartes gagnantes ressortent et les autres s'effacent.
+function bestCards() {
+  if (!showResult()) return null;
+  const { result } = state.table;
+  if (!result.showdown) return null;
+  return new Set(result.winners.flatMap((w) => result.best?.[w.pid] ?? []));
 }
 
 function showGame() {
@@ -536,50 +794,72 @@ function showGame() {
   const me = table.players.find((p) => p.pid === state.me);
   const others = [...table.players.filter((p) => p.seat > me.seat), ...table.players.filter((p) => p.seat < me.seat)];
   const places = SEATS[others.length] || [];
-  const pot = table.phase === "showdown" ? table.result.pot : table.pot;
+  const instant = freshView || reducedMotion;
+  const before = captureBets();
 
   scheduleDeals(table);
+  const best = bestCards();
   const moving = [];
   const dealt = (value, owner, index) => {
-    const element = card(value);
+    let extra = "";
+    if (best && value) extra = best.has(value) ? "best" : owner === "board" ? "dim" : "";
+    const element = card(value, extra);
     moving.push({ element, key: cardKey(table.hand_no, owner, index) });
     return element;
   };
   const board = table.board.map((c, i) => dealt(c, "board", i));
-  const mine = me.cards && me.in_hand ? me.cards.map((c, i) => dealt(c, me.pid, i)) : [];
 
   const focused = document.activeElement?.id;
   app.replaceChildren(h("div", { class: "game" },
-    h("header", { class: "bar" },
-      h("span", { class: "small muted" }, "Table ", h("strong", {}, state.code), state.ending && " · dernière main",
-        state.alive && ` · ${plural(state.alive, "joueur")} en course`),
-      levelBadge(),
-      h("div", {},
-        h("button", { class: "plain", onclick: showHistory }, "Historique"),
-        h("button", { class: "plain", onclick: showMenu }, "Menu"))),
+    topBar(),
     h("section", { class: "arena", "aria-label": "Table" },
-      h("div", { class: "felt" }),
+      h("div", { class: "rail" }, h("div", { class: "felt" }, h("span", { class: "brand" }, "Poker entre amis"))),
       h("div", { class: "center" },
         h("div", { class: "deck", "aria-hidden": "true" }),
-        h("div", { class: "pot" }, `Pot ${chips(pot)}`),
-        h("div", { class: "cards" }, board),
+        potView(),
+        h("div", { class: "board cards" }, board),
         centerMessage()),
-      others.map((p, index) => seat(p, places[index], dealt))),
-    h("section", { class: `me ${seatClass(me)}`, "aria-label": "Ton jeu" },
-      h("div", { class: "cards" }, mine),
-      h("div", { class: "info" }, plate(me),
-        h("div", { class: "tag" }, me.in_hand && !me.folded && table.my_hand && !settling ? table.my_hand : playerTag(me),
-          me.seat === table.button && h("span", { class: "dealer", title: "Tu as le bouton" }, "D")))),
+      others.map((p, index) => seat(p, places[index], dealt)),
+      betView(me, MY_BET),
+      mySeat(me, dealt)),
     h("section", { class: "controls", "aria-label": "Actions" }, controls(me))));
   playDeals(moving);
+  moveChips(before, table, instant);
+  payWinners(table, instant);
   if (focused) document.getElementById(focused)?.focus();
   fillHistory();
+  tickClocks();
+}
+
+// ---------- Actions ----------
+
+let preAction = null; // { kind, street, amount } : l'action choisie à l'avance
+let autoTurn = null; // le tour où une pré-action a déjà été envoyée
+
+const streetKey = () => `${state.table.hand_no}:${state.table.board.length}`;
+
+function act(action, amount = 0) {
+  document.querySelectorAll(".controls button, .controls input").forEach((b) => (b.disabled = true));
+  send({ type: "action", action, amount, turn_id: state.turn_id });
+}
+
+// L'action préparée devient une vraie action, si elle a encore un sens.
+function resolvePreAction(legal) {
+  const pre = preAction;
+  preAction = null;
+  if (!pre || pre.street !== streetKey()) return null;
+  if (pre.kind === "check_fold") return legal.check ? "check" : "fold";
+  if (pre.kind === "check") return legal.check ? "check" : null;
+  if (pre.kind === "fold") return "fold";
+  if (pre.kind === "call") return legal.call === pre.amount ? "call" : null;
+  if (pre.kind === "call_any") return legal.check ? "check" : "call";
+  return null;
 }
 
 function controls(me) {
   const { table } = state;
   const legal = table.actions;
-  const player = table.players.find((p) => p.pid === table.turn);
+  const turnPlayer = table.players.find((p) => p.pid === table.turn);
 
   if (settling && table.phase === "showdown") {
     return h("p", { class: "wait muted" }, "Les cartes sortent…");
@@ -596,21 +876,73 @@ function controls(me) {
       return [h("p", { class: "wait muted" }, "Tu n'as plus de jetons."),
         h("button", { class: "main", onclick: () => send({ type: "recharge" }) }, `Reprendre ${number(state.fresh_stack)} jetons gratuits`)];
     }
+    if (turnPlayer && me.in_hand && !me.folded && me.stack > 0) return preActions(me, turnPlayer);
     let text = "La prochaine main arrive.";
-    if (player) text = `${player.name} réfléchit.`;
+    if (turnPlayer) text = `${turnPlayer.name} réfléchit.`;
     else if (state.paused) text = "La partie reprendra dès qu'un autre joueur revient.";
     return h("p", { class: "wait muted" }, text);
   }
 
-  const act = (action, amount = 0) => {
-    document.querySelectorAll(".controls button").forEach((b) => (b.disabled = true));
-    send({ type: "action", action, amount, turn_id: state.turn_id });
+  // C'est ton tour : une action préparée part toute seule.
+  if (autoTurn === state.turn_id) return h("p", { class: "wait muted" }, "Action envoyée…");
+  const automatic = resolvePreAction(legal);
+  if (automatic) {
+    const turnId = state.turn_id;
+    autoTurn = turnId;
+    setTimeout(() => send({ type: "action", action: automatic, amount: 0, turn_id: turnId }), 0);
+    return h("p", { class: "wait muted" }, "Action envoyée…");
+  }
+  return actionPanel(me, legal);
+}
+
+function preActions(me, turnPlayer) {
+  const { table } = state;
+  const top = Math.max(...table.players.map((p) => p.bet));
+  const toCall = Math.min(top - me.bet, me.stack);
+  if (preAction && (
+    preAction.street !== streetKey()
+    || (preAction.kind === "call" && preAction.amount !== toCall)
+    || (preAction.kind === "check" && toCall > 0)
+  )) preAction = null; // une relance annule ce qui ne tient plus
+  const options = toCall > 0
+    ? [["fold", "Fold"], ["call", `Call ${chips(toCall)}`], ["call_any", "Call any"]]
+    : [["check_fold", "Check / Fold"], ["check", "Check"], ["call_any", "Call any"]];
+  const pick = (kind) => () => {
+    preAction = preAction?.kind === kind ? null : { kind, street: streetKey(), amount: toCall };
+    render();
   };
+  return [
+    h("p", { class: "wait small muted" }, `${turnPlayer.name} réfléchit. Tu peux préparer ton action :`),
+    h("div", { class: "pre" }, options.map(([kind, label]) =>
+      h("button", { class: preAction?.kind === kind ? "picked" : "", "aria-pressed": preAction?.kind === kind, onclick: pick(kind) }, label))),
+  ];
+}
+
+// Les montants proposés, comme sur les sites de poker.
+function presets(table, me, legal) {
+  const big = table.blinds[1];
+  const top = Math.max(...table.players.map((p) => p.bet));
+  const pot = table.pot + legal.call; // le pot une fois ta part suivie
+  const base = me.bet + legal.call; // ta mise une fois suivi
+  if (table.board.length === 0 && top <= big) {
+    // Ouverture avant le flop : en grosses blinds.
+    return [["2 BB", 2 * big], ["2,5 BB", 2.5 * big], ["3 BB", 3 * big], ["4 BB", 4 * big], ["Pot", base + pot]];
+  }
+  if (top > 0) {
+    // Face à une mise : en multiples de la mise, ou relance de la taille du pot.
+    return [["2,5x", 2.5 * top], ["3x", 3 * top], ["4x", 4 * top], ["Pot", base + pot]];
+  }
+  // Première mise après le flop : une part du pot.
+  return [["¼", pot / 4], ["⅓", pot / 3], ["½", pot / 2], ["⅔", (pot * 2) / 3], ["¾", (pot * 3) / 4], ["Pot", pot]];
+}
+
+function actionPanel(me, legal) {
+  const { table } = state;
   const buttons = [
     h("button", { id: "fold", class: "danger", onclick: () => act("fold") }, "Fold"),
     legal.check
       ? h("button", { id: "check", onclick: () => act("check") }, "Check")
-      : h("button", { id: "call", onclick: () => act("call") }, legal.call === me.stack ? "All-in" : "Call", h("br"), chips(legal.call)),
+      : h("button", { id: "call", onclick: () => act("call") }, legal.call === me.stack ? "All-in" : "Call", h("small", {}, chips(legal.call))),
   ];
   const finish = (parts) => {
     // On ne joue pas avant d'avoir vu ses cartes arriver.
@@ -622,29 +954,43 @@ function controls(me) {
   const { min, max } = legal.raise;
   if (raise.turn !== state.turn_id) raise = { turn: state.turn_id, amount: min };
   const opening = table.players.every((p) => p.bet === 0);
+  const unit = table.blinds[0] || 1; // les montants avancent par petite blind
+  const clamp = (value) => (value >= max ? max : Math.max(min, Math.min(max, Math.round(value / unit) * unit)));
   const raiseButton = h("button", { id: "raise", class: "main", onclick: () => act("raise", raise.amount) });
   const slider = h("input", { id: "slider", type: "range", min, max, step: 1, value: raise.amount, "aria-label": "Montant de la mise" });
-  const setAmount = (value) => {
-    raise.amount = Math.round(Math.max(min, Math.min(max, value)));
+  const field = h("input", { id: "amount", type: "text", inputMode: "numeric", autocomplete: "off", value: raise.amount, "aria-label": "Montant exact de la mise" });
+  const choices = presets(table, me, legal).map(([label, value]) => [label, clamp(value)]);
+  if (choices.length < 6) choices.push(["All-in", max]);
+  const presetButtons = choices.map(([label, amount]) =>
+    h("button", { "data-amount": amount, onclick: () => setAmount(amount) }, label));
+
+  function setAmount(value, typing = false) {
+    raise.amount = Math.max(min, Math.min(max, Math.round(value)));
     slider.value = raise.amount;
+    if (!typing) field.value = raise.amount;
     const word = raise.amount === max ? "All-in" : opening ? "Bet" : "Raise to";
-    raiseButton.replaceChildren(word, h("br"), chips(raise.amount));
-  };
+    raiseButton.replaceChildren(word, h("small", {}, chips(raise.amount)));
+    presetButtons.forEach((b) => b.classList.toggle("picked", Number(b.dataset.amount) === raise.amount));
+  }
   slider.addEventListener("input", () => {
     const value = Number(slider.value);
-    // On avance par grosse blind, sauf aux deux bouts du curseur.
-    const blind = table.blinds[1];
-    const rounded = value >= max - blind / 2 ? max : Math.round(value / blind) * blind;
-    setAmount(rounded);
+    // On avance par petite blind, sauf tout au bout du curseur.
+    setAmount(value >= max - unit / 2 ? max : clamp(value));
   });
-  // Une relance de la taille du pot : on suit, puis on ajoute le pot.
-  const base = me.bet + legal.call;
-  const potAfterCall = table.pot + legal.call;
-  const size = (label, value) => h("button", { onclick: () => setAmount(value) }, label);
+  field.addEventListener("input", () => {
+    const value = Number(field.value.replace(/\D/g, ""));
+    if (value) setAmount(value, true);
+  });
+  field.addEventListener("change", () => setAmount(raise.amount));
+  const step = (direction) => setAmount(clamp(raise.amount + direction * table.blinds[1]));
   setAmount(raise.amount);
   return finish([
-    min < max && h("div", { class: "sizes" },
-      size("½ Pot", base + potAfterCall / 2), size("Pot", base + potAfterCall), slider, size("All-in", max)),
+    min < max && h("div", { class: "presets" }, presetButtons),
+    min < max && h("div", { class: "amount-row" },
+      h("button", { class: "step", "aria-label": "Diminuer la mise", onclick: () => step(-1) }, "−"),
+      slider,
+      h("button", { class: "step", "aria-label": "Augmenter la mise", onclick: () => step(1) }, "+"),
+      field),
     h("div", { class: "buttons" }, buttons, raiseButton),
   ]);
 }
@@ -726,35 +1072,79 @@ function showHistory() {
   const dialog = h("dialog", { class: "wide", "aria-label": "Historique des mains", onclose: () => { dialog.remove(); historyList = null; } },
     h("div", { class: "dialog-head" },
       h("h2", {}, "Historique des mains"),
-      h("button", { class: "plain", onclick: () => dialog.close() }, "Fermer")),
+      h("button", { class: "icon", "aria-label": "Fermer", onclick: () => dialog.close() }, icon("close"))),
     historyList);
   fillHistory();
   document.body.append(dialog);
   dialog.showModal();
 }
 
+// ---------- Menu et réglages ----------
+
+function toggle(label, value, onChange) {
+  const input = h("input", { type: "checkbox", role: "switch", checked: value, onchange: () => onChange(input.checked) });
+  return h("label", { class: "toggle" }, h("span", {}, label), input);
+}
+
 function showMenu() {
   const isHost = state.me === state.host;
+  const sng = state.settings.mode === "sng";
   const dialog = h("dialog", { "aria-label": "Menu", onclose: () => dialog.remove() });
   const close = (action) => () => { dialog.close(); action?.(); };
+  const remember = (key, on, off) => (checked) => {
+    store.set(key, checked ? on : off);
+    applyPrefs();
+    render();
+  };
   dialog.append(h("div", { class: "stack" },
-    h("h2", {}, `Table ${state.code}`),
+    h("div", { class: "dialog-title" },
+      h("h2", {}, `Table ${state.code}`),
+      h("button", { class: "icon", "aria-label": "Fermer", onclick: close() }, icon("close"))),
     h("button", { onclick: close(() => share("Rejoins ma table de poker :", `${inviteBase}/t/${state.code}`)) }, "Inviter un ami"),
-    h("button", { onclick: close(() => {
-      inBlinds = !inBlinds;
-      store.set("unit", inBlinds ? "bb" : "chips");
-      render();
-      fillHistory();
-    }) }, inBlinds ? "Montants en jetons" : "Montants en big blinds"),
-    isHost && h("div", { class: "row" },
+    h("section", { class: "prefs" },
+      toggle("Sons", prefs.sound, remember("sound", "on", "off")),
+      toggle("Vibrations", prefs.vibrate, remember("vibrate", "on", "off")),
+      toggle("Jeu 4 couleurs", prefs.fourColors, remember("colors", "4", "2")),
+      toggle("Montants en grosses blinds", inBlinds, (checked) => {
+        inBlinds = checked;
+        store.set("unit", checked ? "bb" : "chips");
+        render();
+      }),
+      choice("Proposer une pause après", [[60, "1 h"], [120, "2 h"], [180, "3 h"], [0, "Jamais"]], prefs.pauseAfter, (value) => {
+        store.set("pause", String(value));
+        dialog.close();
+        showMenu();
+      })),
+    isHost && !sng && h("div", { class: "row" },
       h("button", { onclick: close(() => send({ type: "add_bot" })), disabled: state.table.players.length >= 9 }, "Ajouter un bot"),
       h("button", { onclick: close(() => send({ type: "remove_bot" })), disabled: !state.table.players.some((p) => p.bot) }, "Retirer un bot")),
-    isHost && h("button", { onclick: close(() => send({ type: "end" })), disabled: state.ending }, "Terminer après cette main"),
-    h("button", { class: "danger", onclick: close(leave) }, "Quitter la table"),
-    h("button", { class: "plain", onclick: close() }, "Retour au jeu")));
+    isHost && h("button", { onclick: close(() => send({ type: "end" })), disabled: state.ending }, sng ? "Arrêter après cette main" : "Terminer après cette main"),
+    h("button", { class: "danger", onclick: close(leave) }, "Quitter la table")));
   document.body.append(dialog);
   dialog.showModal();
 }
+
+// La pause proposée après le temps choisi par le joueur.
+function pauseDialog() {
+  const minutes = prefs.pauseAfter;
+  const played = minutes >= 60 ? plural(minutes / 60, "heure") : plural(minutes, "minute");
+  const dialog = h("dialog", { "aria-label": "Pause", onclose: () => dialog.remove() },
+    h("div", { class: "stack" },
+      h("h2", {}, "Et si tu faisais une pause ?"),
+      h("p", { class: "muted" }, `Tu joues depuis ${played}. Tu peux changer ce rappel dans le Menu.`),
+      h("button", { class: "main", onclick: () => dialog.close() }, "Continuer à jouer"),
+      h("button", { class: "danger", onclick: () => { dialog.close(); leave(); } }, "Quitter la table")));
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+setInterval(() => {
+  const limit = prefs.pauseAfter;
+  if (limit && state?.state === "playing" && Date.now() - startedAt > limit * 60_000) {
+    startedAt = Date.now();
+    pauseDialog();
+  }
+}, 30_000);
 
 // ---------- Résumé de soirée ----------
 
@@ -802,6 +1192,21 @@ function dateSection(isHost) {
 
 let dateDraft = "";
 
+function rankingTable(summary) {
+  if (summary.mode === "sng") {
+    return h("table", { class: "ranking" },
+      h("thead", {}, h("tr", {}, h("th", {}, "Place"), h("th", {}, "Joueur"), h("th", {}, "Pots gagnés"), h("th", {}, "Éliminés"))),
+      h("tbody", {}, summary.ranking.map((line) => h("tr", { class: line.place === 1 ? "up" : "" },
+        h("td", {}, ordinal(line.place)), h("td", {}, line.name), h("td", {}, line.wins), h("td", {}, line.knockouts)))));
+  }
+  return h("table", { class: "ranking" },
+    h("thead", {}, h("tr", {}, h("th", {}, "Joueur"), h("th", {}, "Pots gagnés"), h("th", {}, "Éliminés"), h("th", {}, "Bilan"))),
+    h("tbody", {}, summary.ranking.map((line) => h("tr", {},
+      h("td", {}, line.name, line.left && h("span", { class: "small muted" }, " (parti)")),
+      h("td", {}, line.wins), h("td", {}, line.knockouts),
+      h("td", { class: line.net > 0 ? "up" : "" }, signed(line.net))))));
+}
+
 function showSummary() {
   const { summary } = state;
   const isHost = state.me === state.host;
@@ -812,18 +1217,21 @@ function showSummary() {
     old.addEventListener("blur", () => setTimeout(() => state?.state === "ended" && showSummary()), { once: true });
     return;
   }
+  const sng = summary.mode === "sng";
+  const myName = state.table.players.find((p) => p.pid === state.me)?.name;
+  const mine = summary.ranking.find((line) => line.name === myName);
+  const winner = summary.ranking[0];
+  let headline = `${plural(summary.hands, "main jouée").replace("main jouées", "mains jouées")} avec des jetons fictifs.`;
+  if (sng && winner) {
+    headline = winner === mine
+      ? "Tu remportes le sit and go. Bravo !"
+      : `${winner.name} remporte le sit and go.${mine ? ` Tu termines ${ordinal(mine.place)}.` : ""}`;
+  }
   app.replaceChildren(h("div", { class: "page summary" },
-    h("header", { class: "stack" }, h("h1", {}, "Résumé de la soirée"), h("p", { class: "muted" }, `${plural(summary.hands, "main jouée").replace("main jouées", "mains jouées")} avec des jetons fictifs.`)),
-    summary.mode === "sng"
-      ? h("table", { class: "ranking" },
-        h("thead", {}, h("tr", {}, h("th", {}, "Place"), h("th", {}, "Joueur"), h("th", {}, "Pots gagnés"), h("th", {}, "Éliminés"))),
-        h("tbody", {}, summary.ranking.map((line) => h("tr", { class: line.place === 1 ? "up" : "" },
-          h("td", {}, ordinal(line.place)), h("td", {}, line.name), h("td", {}, line.wins), h("td", {}, line.knockouts)))))
-      : h("table", { class: "ranking" },
-        h("thead", {}, h("tr", {}, h("th", {}, "Joueur"), h("th", {}, "Pots gagnés"), h("th", {}, "Éliminés"), h("th", {}, "Bilan"))),
-        h("tbody", {}, summary.ranking.map((line) => h("tr", {},
-          h("td", {}, line.name, line.left && h("span", { class: "small muted" }, " (parti)")), h("td", {}, line.wins), h("td", {}, line.knockouts),
-          h("td", { class: line.net > 0 ? "up" : "" }, signed(line.net)))))),
+    h("header", { class: "stack" },
+      h("h1", {}, sng ? "Fin du sit and go" : "Résumé de la soirée"),
+      h("p", { class: "muted" }, headline)),
+    rankingTable(summary),
     h("dl", { class: "facts" }, summaryFacts().map(([title, text]) => h("div", {}, h("dt", {}, title), h("dd", {}, text)))),
     h("button", { onclick: () => share(summaryText()) }, "Partager le résumé"),
     isHost
@@ -840,18 +1248,14 @@ function render() {
   if (state.state !== "playing") {
     dealHand = null; // une revanche repart de la main 1
     freshView = false; // la première main sera distribuée sous nos yeux
+    lastRender = null;
   }
   if (state.state === "lobby") showLobby();
   else if (state.state === "ended") showSummary();
   else showGame();
 }
 
-setInterval(() => {
-  if (state?.state === "playing" && Date.now() - startedAt > PAUSE_AFTER) {
-    startedAt = Date.now();
-    toast("Tu joues depuis 2 heures. Et si tu faisais une pause ?");
-  }
-}, 60_000);
+applyPrefs();
 
 // Depuis "localhost", le lien d'invitation doit utiliser l'adresse Wi-Fi.
 if (["localhost", "127.0.0.1"].includes(location.hostname)) {
