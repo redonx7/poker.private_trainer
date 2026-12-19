@@ -11,7 +11,7 @@ suit un tapis quand la cote le permet, mise ses bonnes mains et bluffe un peu.
 import random
 
 from .engine import Table
-from .preflop import PERCENTILE, equity_vs_range, top
+from .preflop import CARDS, DECK, PERCENTILE, equity_vs_range, top
 from .review import (
     MONSTERS,
     OPEN_RANGES,
@@ -57,6 +57,7 @@ DEFEND_MULTIWAY = 30
 DEFEND_OTHERS = 16  # payer une relance depuis une autre place
 RESPECT = {"flop": 0.03, "turn": 0.06, "river": 0.09}  # face à une mise, après le flop
 LIMP_FACTOR = 0.5  # entrer en suivant plutôt qu'en relançant : (1 - agressivité) × ce facteur
+BLUFF_SAMPLES = 300  # Blind Bluff : tirages pour estimer ses chances
 
 
 def style_of(name: str) -> dict:
@@ -214,15 +215,55 @@ def _postflop(table, spot, legal, style, rng):
     return "fold", 0
 
 
+def _two_cards(first: str, second: str) -> tuple:
+    high, low = sorted((CARDS[first].rank, CARDS[second].rank), reverse=True)
+    return (1, high, 0) if high == low else (0, high, low)
+
+
+def _blind_bluff(table, pid, legal, style, rng):
+    """Blind Bluff : il connaît sa carte privée et les cartes front des autres, rien de plus."""
+    seen = table.visible_cards(pid)
+    mine = seen[pid][0]
+    fronts = {other: cards[1] for other, cards in seen.items() if other != pid and cards and cards[1]}
+    opponents = [p.pid for p in table._live() if p.pid != pid]
+    unseen = [code for code in DECK if code != mine and code not in fronts.values()]
+    won = 0.0
+    for _ in range(BLUFF_SAMPLES):
+        # Sa carte front et les cartes privées des autres sont tirées parmi les cartes inconnues.
+        drawn = rng.sample(unseen, 1 + len(opponents))
+        me = _two_cards(mine, drawn[0])
+        best = max(_two_cards(card, fronts[other]) for card, other in zip(drawn[1:], opponents))
+        won += 1.0 if me > best else 0.5 if me == best else 0.0
+    equity = won / BLUFF_SAMPLES
+    fair = 1 / (len(opponents) + 1)  # les chances d'une main moyenne
+    can_raise = "raise" in legal
+    to_call = legal["call"]
+    pot = table.pot
+    if to_call == 0:
+        if can_raise and (equity > fair * 1.6 and rng.random() < 0.5 + style["aggression"] / 2
+                          or rng.random() < style["bluff"]):
+            return _raise_to(table, legal, pot * rng.choice((0.5, 0.75, 1)))
+        return "check", 0
+    needed = to_call / (pot + to_call)
+    if can_raise and equity > max(0.6, fair * 2.2) and rng.random() < style["aggression"]:
+        return _raise_to(table, legal, 3 * table.current_bet)
+    if equity >= needed + 0.03 + style["call"]:
+        return "call", 0
+    if can_raise and len(opponents) == 1 and rng.random() < style["bluff"] * 0.4:
+        return _raise_to(table, legal, 3 * table.current_bet)
+    return "fold", 0
+
+
 def choose(table: Table, pid: str, rng=random) -> tuple[str, int]:
     """L'action du bot : ("fold" | "check" | "call" | "raise", montant total de la mise)."""
     legal = table.legal_actions(pid)
-    spot = _spot(table, pid)
     style = style_of(table.players[pid].name)
-    if table.phase == "preflop":
-        kind, amount = _preflop(table, spot, legal, style, rng)
+    if table.VARIANT == "blind_bluff":
+        kind, amount = _blind_bluff(table, pid, legal, style, rng)
+    elif table.phase == "preflop":
+        kind, amount = _preflop(table, _spot(table, pid), legal, style, rng)
     else:
-        kind, amount = _postflop(table, spot, legal, style, rng)
+        kind, amount = _postflop(table, _spot(table, pid), legal, style, rng)
     # Garde-fous : le choix doit toujours être permis.
     if kind == "raise" and "raise" not in legal:
         kind = "call" if legal["call"] else "check"

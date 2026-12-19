@@ -57,6 +57,7 @@ const RUNOUT_GAP = 900; // ms entre deux cartes du tableau, après un tapis
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const deals = new Map(); // clé de carte -> heure d'arrivée (ms)
 const flips = new Map(); // clé de carte -> heure du retournement (ms)
+const faceUp = new Set(); // cartes déjà vues face visible : elles ne se retournent plus
 let dealHand = null;
 let dealCursor = 0; // heure de la dernière carte prévue
 let settleUntil = 0; // fin de toutes les animations en cours
@@ -353,11 +354,15 @@ function showMessage(title, text, button, action) {
 
 let inviteBase = location.origin;
 
+const GAMES = { holdem: "Texas Hold'em", blind_bluff: "Blind Bluff" };
+const BLIND_BLUFF_RULES = "Deux cartes : une que tu es seul à voir, une que tous voient sauf toi. "
+  + "Pas de cartes communes, un seul tour de mise. Une paire bat une carte haute. De 2 à 6 joueurs.";
+
 function settingsText(settings) {
   const blinds = settings.mode === "sng" || settings.rising
     ? `blinds qui montent toutes les ${settings.level_time} minutes (${SPEEDS[settings.level_time]})`
     : "blinds 10 / 20";
-  return `${number(settings.stack)} jetons chacun, ${blinds}, ${settings.turn_time} secondes par tour.`;
+  return `${GAMES[settings.game]}, ${number(settings.stack)} jetons chacun, ${blinds}, ${settings.turn_time} secondes par tour.`;
 }
 
 // Un choix parmi quelques options, en boutons côte à côte.
@@ -374,6 +379,8 @@ function settingsPanel() {
   const sng = settings.mode === "sng";
   return h("section", { class: "stack box" },
     h("h2", {}, "Réglages"),
+    choice("Jeu", Object.entries(GAMES), settings.game, pick("game")),
+    settings.game === "blind_bluff" && h("p", { class: "small muted" }, BLIND_BLUFF_RULES),
     choice("Mode", [["free", "Partie libre"], ["sng", "Sit and go"]], settings.mode, pick("mode")),
     h("p", { class: "small muted" }, sng
       ? "Pas de recharge, blinds qui montent : le dernier joueur avec des jetons gagne. Départ quand la table est pleine ou lancé par toi."
@@ -402,7 +409,7 @@ function showLobby() {
       h("p", { class: "link small muted" }, url),
       h("button", { onclick: () => share("Rejoins ma table de poker :", url) }, "Partager le lien")),
     h("section", {},
-      h("h2", {}, `${plural(state.table.players.length, "joueur")}${sng ? " sur 9" : ""}`),
+      h("h2", {}, `${plural(state.table.players.length, "joueur")}${sng ? ` sur ${state.max_players}` : ""}`),
       h("ul", { class: "list" }, state.table.players.map((p) =>
         h("li", {},
           h("span", { class: "who" }, avatar(p), h("span", {}, p.name + (p.pid === state.me ? " (toi)" : ""),
@@ -410,7 +417,7 @@ function showLobby() {
           isHost && p.bot
             ? h("button", { class: "plain danger small", "aria-label": `Retirer ${p.name}`, onclick: () => send({ type: "remove_bot", pid: p.pid }) }, "Retirer")
             : h("span", { class: "small muted" }, status(p))))),
-      isHost && state.table.players.length < 9 && h("button", { onclick: () => send({ type: "add_bot" }) }, "Ajouter un bot")),
+      isHost && state.table.players.length < state.max_players && h("button", { onclick: () => send({ type: "add_bot" }) }, "Ajouter un bot")),
     isHost ? settingsPanel() : h("p", { class: "small muted" }, `${sng ? "Sit and go" : "Partie libre"} : ${settingsText(state.settings)}`),
     state.spectator && [
       h("p", { class: "muted" }, state.can_sit ? "Une place s'est libérée." : "La table est complète : tu regardes en attendant une place."),
@@ -490,6 +497,7 @@ function scheduleDeals(table) {
   if (dealHand !== table.hand_no) {
     deals.clear();
     flips.clear();
+    faceUp.clear();
     dealHand = table.hand_no;
     dealCursor = 0;
   }
@@ -509,6 +517,13 @@ function scheduleDeals(table) {
   const order = table.players
     .filter((p) => p.in_hand)
     .sort((a, b) => ((a.seat - table.button + 8) % 9) - ((b.seat - table.button + 8) % 9));
+  // Une carte connue dès la donne (la sienne, ou une carte front en Blind Bluff) arrive face visible.
+  for (const p of order) {
+    (p.cards || []).forEach((value, i) => {
+      const key = cardKey(table.hand_no, p.pid, i);
+      if (value && !deals.has(key)) faceUp.add(key);
+    });
+  }
   queue([0, 1].flatMap((i) => order.map((p) => cardKey(table.hand_no, p.pid, i))), DEAL_GAP);
 
   // À l'abattage, les cartes des adversaires se retournent. Après un tapis,
@@ -519,10 +534,11 @@ function scheduleDeals(table) {
     const revealAt = Math.max(now, dealCursor);
     let revealed = false;
     for (const p of table.players) {
-      if (!p.cards || p.pid === state.me) continue;
-      p.cards.forEach((_, i) => {
+      if (!p.cards) continue;
+      p.cards.forEach((value, i) => {
         const key = cardKey(table.hand_no, p.pid, i);
-        if (flips.has(key)) return;
+        if (!value || faceUp.has(key) || flips.has(key)) return;
+        faceUp.add(key);
         if (instant) return flips.set(key, 0);
         plan(flips, key, revealAt);
         revealed = true;
@@ -854,6 +870,10 @@ function seat(player, spot, dealt) {
 function mySeat(me, dealt) {
   const { table } = state;
   const cards = me.cards && me.in_hand ? me.cards.map((c, i) => dealt(c, me.pid, i)) : [];
+  if (table.variant === "blind_bluff" && cards[1]?.classList.contains("down")) {
+    cards[1].classList.add("mine-front");
+    cards[1].setAttribute("aria-label", "Ta carte front : les autres la voient, pas toi");
+  }
   const live = me.in_hand && !me.folded;
   const hand = live && table.my_hand && !showResult() && !settling ? table.my_hand : playerTag(me);
   return h("section", { class: `me ${seatClass(me)}`, "aria-label": "Ton jeu", "data-player": me.pid },
@@ -886,6 +906,17 @@ function bestCards() {
   const { result } = state.table;
   if (!result.showdown) return null;
   return new Set(result.winners.flatMap((w) => result.best?.[w.pid] ?? []));
+}
+
+// Blind Bluff : pas de cartes communes, la règle se rappelle à leur place pendant les premières mains.
+const BLUFF_HINT_HANDS = 3;
+let bluffHintLast = null; // la dernière main de la visite où le rappel s'affiche
+
+function bluffHint(table) {
+  if (table.variant !== "blind_bluff" || state.spectator || table.phase !== "preflop") return null;
+  bluffHintLast ??= table.hand_no + BLUFF_HINT_HANDS - 1;
+  if (table.hand_no > bluffHintLast) return null;
+  return h("p", { class: "rule-hint" }, "Ta carte de gauche, toi seul la vois. Celle de droite, tout le monde la voit sauf toi.");
 }
 
 function showGame() {
@@ -924,7 +955,7 @@ function showGame() {
       h("div", { class: "center" },
         h("div", { class: "deck", "aria-hidden": "true" }),
         potView(),
-        h("div", { class: "board cards" }, board),
+        h("div", { class: "board cards" }, board.length ? board : bluffHint(table)),
         centerMessage()),
       others.map((p, index) => seat(p, places[index], dealt)),
       bottom && seat(bottom, BOTTOM_SEAT, dealt),
@@ -1241,7 +1272,7 @@ function showMenu() {
         showMenu();
       })),
     isHost && !sng && h("div", { class: "row" },
-      h("button", { onclick: close(() => send({ type: "add_bot" })), disabled: state.table.players.length >= 9 }, "Ajouter un bot"),
+      h("button", { onclick: close(() => send({ type: "add_bot" })), disabled: state.table.players.length >= state.max_players }, "Ajouter un bot"),
       h("button", { onclick: close(() => send({ type: "remove_bot" })), disabled: !state.table.players.some((p) => p.bot) }, "Retirer un bot")),
     isHost && h("button", { onclick: close(() => send({ type: "end" })), disabled: state.ending }, sng ? "Arrêter après cette main" : "Terminer après cette main"),
     h("button", { class: "danger", onclick: close(leave) }, "Quitter la table")));
@@ -1316,7 +1347,8 @@ function reviewSection() {
   const { review } = state;
   if (!review) {
     return h("section", { class: "stack review" }, h("h2", {}, "Ta review"),
-      h("p", { class: "muted" }, state.reviewing ? "Ta review se prépare…" : "Pas de review pour cette partie."));
+      h("p", { class: "muted" }, state.reviewing ? "Ta review se prépare…"
+        : state.settings.game === "blind_bluff" ? "La review note seulement les parties de Texas Hold'em." : "Pas de review pour cette partie."));
   }
   const { counts } = review;
   const tally = [

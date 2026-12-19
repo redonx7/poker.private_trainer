@@ -234,6 +234,14 @@ input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--accent);
 }
 .pot.empty { visibility: hidden; }
 .board { --card: var(--board-card); gap: 5px; min-height: calc(var(--board-card) * 1.4); }
+.rule-hint {
+  align-self: center;
+  max-width: 230px;
+  margin: 0;
+  color: rgb(240 238 232 / .62);
+  font-size: .85rem;
+  line-height: 1.4;
+}
 .message {
   max-width: 210px;
   padding: 6px 12px;
@@ -288,6 +296,20 @@ input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--accent);
   box-shadow: 0 2px 5px rgb(0 0 0 / .4);
 }
 .card.best .face { box-shadow: 0 0 0 2px var(--accent), 0 0 16px rgb(224 168 74 / .7); }
+/* Blind Bluff : sa propre carte front, que tout le monde voit sauf soi. */
+.card.down.mine-front { display: grid; place-items: center; }
+.card.down.mine-front::after {
+  content: "?";
+  display: grid;
+  place-items: center;
+  width: 58%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: rgb(18 22 25 / .82);
+  color: var(--accent);
+  font: 700 calc(var(--card) * .42)/1 var(--serif);
+  box-shadow: 0 0 0 2px rgb(224 168 74 / .5);
+}
 .card.dim { filter: brightness(.5) saturate(.6); }
 
 /* Les joueurs autour de la table */

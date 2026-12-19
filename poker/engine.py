@@ -49,6 +49,10 @@ class Player:
 
 
 class Table:
+    VARIANT = "holdem"
+    MAX_SEATS = MAX_PLAYERS
+    LAST_STREET = "river"  # après cette rue, l'abattage
+
     def __init__(self, start_stack=1000, small_blind=10, big_blind=20, rng=None, ante=0):
         self.start_stack = start_stack
         self.small_blind = small_blind
@@ -76,7 +80,7 @@ class Table:
     def add_player(self, pid: str, name: str) -> Player:
         taken = {p.seat for p in self.players.values()}
         free = [seat for seat in range(MAX_PLAYERS) if seat not in taken]
-        if not free:
+        if not free or len(self.players) >= self.MAX_SEATS:
             raise PokerError("La table est complète.")
         player = Player(pid, name, free[0], self.start_stack, received=self.start_stack)
         self.players[pid] = player
@@ -194,6 +198,7 @@ class Table:
         self.records.append(
             {
                 "hand": self.hand_no,
+                "variant": self.VARIANT,
                 "button": button.pid,
                 "blinds": [self.small_blind, self.big_blind],
                 "ante": self.ante,
@@ -307,7 +312,7 @@ class Table:
                 if self._must_act(player):
                     self.turn = player.pid
                     return
-            if self.phase == "river":
+            if self.phase == self.LAST_STREET:
                 return self._finish()
             if self.runout_from is None and sum(p.can_bet for p in self._live()) < 2:
                 # Plus personne ne peut miser : les cartes seront montrées
@@ -345,7 +350,7 @@ class Table:
         # 2. Découper en pot principal et pots secondaires, puis les distribuer.
         scores = {}
         if showdown:
-            scores = {p.pid: best_hand(p.cards + self.board) for p in live}
+            scores = {p.pid: self._score(p) for p in live}
         pots = self._split_pots(everyone, live)
         pots[0]["amount"] += sum(p.dead for p in everyone)  # l'ante va au pot principal
         pots = [pot for pot in pots if pot["amount"]]
@@ -374,18 +379,14 @@ class Table:
                     "pid": p.pid,
                     "name": p.name,
                     "amount": gains[p.pid],
-                    "hand": describe(scores[p.pid]) if showdown else "",
+                    "hand": self._describe(scores[p.pid]) if showdown else "",
                 }
                 for p in everyone
                 if gains[p.pid]
             ],
-            "hands": {pid: describe(score) for pid, score in scores.items()},
-            # Les 5 cartes de chaque main montrée, pour les mettre en valeur.
-            "best": {
-                p.pid: [c.code for c in best_five(p.cards + self.board)] for p in live
-            }
-            if showdown
-            else {},
+            "hands": {pid: self._describe(score) for pid, score in scores.items()},
+            # Les cartes qui font chaque main montrée, pour les mettre en valeur.
+            "best": {p.pid: self._best_cards(p) for p in live} if showdown else {},
             "runout_from": self.runout_from if showdown else None,
         }
         self.records[-1]["board"] = [c.code for c in self.board]
@@ -394,6 +395,17 @@ class Table:
         self.turn = None
         for p in everyone:
             p.bet = p.total = p.dead = 0
+
+    # Ce qui change d'un jeu à l'autre : la force d'une main et les cartes qui la font.
+    def _score(self, player: Player) -> tuple:
+        return best_hand(player.cards + self.board)
+
+    @staticmethod
+    def _describe(score: tuple) -> str:
+        return describe(score)
+
+    def _best_cards(self, player: Player) -> list[str]:
+        return [c.code for c in best_five(player.cards + self.board)]
 
     @staticmethod
     def _split_pots(everyone, live) -> list[dict]:
@@ -461,14 +473,28 @@ class Table:
 
     # ---------- Ce qu'un joueur a le droit de voir ----------
 
+    def _cards_for(self, player: Player, viewer: str) -> list | None:
+        """Les cartes d'un joueur que viewer a le droit de voir (None : aucune)."""
+        shown = self.phase == "showdown" and self.result["showdown"] and player.live
+        if player.pid == viewer or shown:
+            return [c.code for c in player.cards]
+        return None
+
+    def _history_cards(self, record: dict, pid: str, viewer: str, running: bool, shown: set) -> list | None:
+        """Les cartes d'une main passée que viewer a le droit de voir."""
+        return record["players"][pid]["cards"] if pid == viewer or pid in shown else None
+
+    def _my_hand(self, me: Player | None) -> str:
+        if me and me.live and len(self.board) >= 3:
+            return describe(best_hand(me.cards + self.board))
+        return ""
+
     def view(self, viewer: str) -> dict:
         """L'état de la table pour un joueur, sans les cartes cachées des autres."""
-        shown = self.phase == "showdown" and self.result["showdown"]
         players = []
         for p in self._ordered(0):
             if p.left:
                 continue
-            visible = p.pid == viewer or (shown and p.live)
             players.append(
                 {
                     "pid": p.pid,
@@ -480,14 +506,11 @@ class Table:
                     "folded": p.folded,
                     "all_in": self.hand_running and p.live and p.stack == 0,
                     "last": p.last,
-                    "cards": [c.code for c in p.cards] if visible else None,
+                    "cards": self._cards_for(p, viewer),
                 }
             )
-        me = self.players.get(viewer)
-        hand = ""
-        if me and me.live and len(self.board) >= 3:
-            hand = describe(best_hand(me.cards + self.board))
         return {
+            "variant": self.VARIANT,
             "phase": self.phase,
             "hand_no": self.hand_no,
             "board": [c.code for c in self.board],
@@ -498,7 +521,7 @@ class Table:
             "ante": self.ante,
             "players": players,
             "actions": self.legal_actions(viewer),
-            "my_hand": hand,
+            "my_hand": self._my_hand(self.players.get(viewer)),
             "result": self.result,
             "history": self.history(viewer),
         }
@@ -525,9 +548,7 @@ class Table:
                     "players": {
                         pid: {
                             "name": info["name"],
-                            "cards": info["cards"]
-                            if pid == viewer or pid in shown
-                            else None,
+                            "cards": self._history_cards(record, pid, viewer, running, shown),
                         }
                         for pid, info in players.items()
                     },

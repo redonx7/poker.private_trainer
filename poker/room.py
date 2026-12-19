@@ -9,6 +9,7 @@ import unicodedata
 from datetime import datetime
 
 from . import bots, review
+from .blindbluff import BlindBluffTable
 from .engine import MAX_PLAYERS, PokerError, Table
 from .structure import LEVELS, BlindClock
 
@@ -34,6 +35,7 @@ EMOTE_GAP = 3  # secondes entre deux réactions d'un même joueur
 
 # Les réglages que l'hôte peut choisir. La première valeur est celle par défaut.
 SETTINGS = {
+    "game": ("holdem", "blind_bluff"),  # Texas Hold'em ou Blind Bluff
     "mode": ("free", "sng"),  # partie libre ou sit and go
     "stack": (1000, 1500, 2000, 5000),  # jetons de départ
     "turn_time": (30, 20, 60),  # secondes par tour
@@ -99,7 +101,7 @@ class Room:
         self.code = code
         self.speed = speed  # les tests accélèrent les délais
         self.settings = check_settings(settings or {})
-        self.table = Table(start_stack=self.settings["stack"])
+        self.table = self._new_table()
         self.clock = self._new_clock()
         self.places = {}  # sit and go : pid -> place et bilan des joueurs éliminés
         self.members: dict[str, Member] = {}
@@ -133,14 +135,35 @@ class Room:
     def turn_time(self) -> int:
         return self.settings["turn_time"]
 
+    @property
+    def blind_bluff(self) -> bool:
+        return self.settings["game"] == "blind_bluff"
+
+    @property
+    def max_players(self) -> int:
+        return self.table.MAX_SEATS
+
+    def _new_table(self) -> Table:
+        game = BlindBluffTable if self.blind_bluff else Table
+        return game(start_stack=self.settings["stack"])
+
     def _new_clock(self) -> BlindClock:
         return BlindClock(self.settings["level_time"] * 60 * self.speed)
 
     def _change_settings(self, changes: dict):
         if self.state == "playing":
             raise PokerError("Les réglages se changent avant la partie.")
-        self.settings = check_settings(changes, self.settings)
+        settings = check_settings(changes, self.settings)
+        seats = BlindBluffTable.MAX_SEATS if settings["game"] == "blind_bluff" else MAX_PLAYERS
+        if len(self.members) > seats:
+            raise PokerError(f"Ce jeu se joue à {seats} au plus : retire des joueurs d'abord.")
+        new_game = settings["game"] != self.settings["game"]
+        self.settings = settings
         if self.state == "lobby":
+            if new_game:
+                self.table = self._new_table()
+                for member in self.members.values():
+                    self.table.add_player(member.pid, member.name)
             stack = self.settings["stack"]
             self.table.start_stack = stack
             for player in self.table.players.values():
@@ -176,7 +199,7 @@ class Room:
 
     def _seats_closed(self) -> bool:
         """Plus de place : table pleine, ou sit and go déjà lancé."""
-        full = len(self.members) >= MAX_PLAYERS or len(self.table.players) >= MAX_PLAYERS
+        full = len(self.members) >= self.max_players or len(self.table.players) >= self.max_players
         return full or (self.sng and self.state == "playing")
 
     def _seat(self, member: Member):
@@ -464,6 +487,9 @@ class Room:
         self.reviews = {}
         if self._review_task:
             self._review_task.cancel()
+            self._review_task = None
+        if self.blind_bluff:
+            return  # la review ne note que le Texas Hold'em
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -489,7 +515,7 @@ class Room:
     def _rematch(self):
         if self._connected() < 2:
             raise PokerError("Il faut au moins 2 joueurs connectés.")
-        self.table = Table(self.settings["stack"])
+        self.table = self._new_table()
         # Les absents perdent leur place, sinon ils paieraient des blinds.
         for pid in [pid for pid, m in self.members.items() if m.socket is None and not m.bot]:
             del self.members[pid]
@@ -680,7 +706,7 @@ class Room:
         if (
             self.state == "lobby"
             and self.sng
-            and len(self.members) >= MAX_PLAYERS
+            and len(self.members) >= self.max_players
             and self._present_with_chips() >= 2
         ):
             self._start_playing()  # la table est pleine : le sit and go démarre
@@ -748,6 +774,7 @@ class Room:
             "host": self.host,
             "ending": self.ending,
             "settings": self.settings,
+            "max_players": self.max_players,
             "start_stack": self.table.start_stack,
             "turn_time": self.turn_time,
             "turn_id": self.turn_id,
