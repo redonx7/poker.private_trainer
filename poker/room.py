@@ -8,6 +8,7 @@ from datetime import datetime
 
 from . import bots
 from .engine import MAX_PLAYERS, PokerError, Table
+from .structure import LEVELS, BlindClock
 
 # Sans 0/O, 1/I/L pour que le code soit facile à lire et à dicter.
 CODE_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
@@ -21,12 +22,29 @@ DEAL_TIME_STREET = 1.4  # secondes pour le flop, le turn ou la river
 BOT_THINK = (0.6, 1.6)  # secondes de réflexion d'un bot, au hasard
 RUNOUT_TIME_PER_CARD = 0.9  # secondes par carte du tableau après un tapis
 
-STACKS = (1000, 2000, 5000)
-TURN_TIMES = (20, 30, 60)
+# Les réglages que l'hôte peut choisir. La première valeur est celle par défaut.
+SETTINGS = {
+    "mode": ("free", "sng"),  # partie libre ou sit and go
+    "stack": (1000, 1500, 2000, 5000),  # jetons de départ
+    "turn_time": (30, 20, 60),  # secondes par tour
+    "rising": (False, True),  # blinds qui montent en partie libre
+    "level_time": (5, 3, 10),  # minutes par niveau de blinds
+}
 
 
 def new_code() -> str:
     return "".join(secrets.choice(CODE_LETTERS) for _ in range(6))
+
+
+def check_settings(changes: dict, current: dict | None = None) -> dict:
+    """Ajoute les réglages demandés aux réglages actuels, s'ils sont permis."""
+    settings = dict(current or {key: values[0] for key, values in SETTINGS.items()})
+    for key, value in changes.items():
+        allowed = SETTINGS.get(key)
+        if allowed is None or type(value) is not type(allowed[0]) or value not in allowed:
+            raise PokerError("Ce réglage n'existe pas.")
+        settings[key] = value
+    return settings
 
 
 class Member:
@@ -51,11 +69,13 @@ class Member:
 
 
 class Room:
-    def __init__(self, code: str, stack: int = 1000, turn_time: int = 30, speed: float = 1):
+    def __init__(self, code: str, settings: dict | None = None, speed: float = 1):
         self.code = code
-        self.turn_time = turn_time
         self.speed = speed  # les tests accélèrent les délais
-        self.table = Table(start_stack=stack)
+        self.settings = check_settings(settings or {})
+        self.table = Table(start_stack=self.settings["stack"])
+        self.clock = self._new_clock()
+        self.places = {}  # sit and go : pid -> place et bilan des joueurs éliminés
         self.members: dict[str, Member] = {}
         self.host: str | None = None
         self.state = "lobby"  # lobby, playing, ended
@@ -68,12 +88,49 @@ class Room:
         self._deadline = 0.0
         self._host_timer: asyncio.Task | None = None
 
+    # ---------- Réglages ----------
+
+    @property
+    def sng(self) -> bool:
+        return self.settings["mode"] == "sng"
+
+    @property
+    def rising(self) -> bool:
+        """Les blinds montent toujours en sit and go, et en option en partie libre."""
+        return self.sng or self.settings["rising"]
+
+    @property
+    def turn_time(self) -> int:
+        return self.settings["turn_time"]
+
+    def _new_clock(self) -> BlindClock:
+        return BlindClock(self.settings["level_time"] * 60 * self.speed)
+
+    def _change_settings(self, changes: dict):
+        if self.state == "playing":
+            raise PokerError("Les réglages se changent avant la partie.")
+        self.settings = check_settings(changes, self.settings)
+        if self.state == "lobby":
+            stack = self.settings["stack"]
+            self.table.start_stack = stack
+            for player in self.table.players.values():
+                player.stack = player.received = stack
+
+    def _fresh_stack(self) -> int:
+        """Un tapis neuf : autant de grosses blinds qu'au départ de la partie."""
+        if not self.rising:
+            return self.settings["stack"]
+        big = LEVELS[self.clock.level()][1]
+        return self.settings["stack"] * big // LEVELS[0][1]
+
     # ---------- Arrivées et départs ----------
 
     def join(self, name: str, bot: bool = False) -> Member:
         name = " ".join(str(name).split())[:14]
         if not name:
             raise PokerError("Choisis un pseudo.")
+        if self.sng and self.state == "playing":
+            raise PokerError("Le sit and go a déjà commencé.")
         taken = {m.name.lower() for m in self.members.values()}
         base, number = name[:12], 2
         while name.lower() in taken:
@@ -82,7 +139,9 @@ class Room:
         if len(self.members) >= MAX_PLAYERS:
             raise PokerError("La table est complète.")
         member = Member(secrets.token_hex(4), name, bot)
-        self.table.add_player(member.pid, name)
+        player = self.table.add_player(member.pid, name)
+        if self.state == "playing" and self.rising:
+            player.stack = player.received = self._fresh_stack()
         self.members[member.pid] = member
         if self.host is None and not bot:
             self.host = member.pid
@@ -150,6 +209,12 @@ class Room:
             self.host = humans[0] if humans else None
 
     def leave(self, member: Member):
+        if self.sng and self.state == "playing" and member.pid not in self.places:
+            # Quitter un sit and go, c'est abandonner : on prend la place actuelle.
+            player = self.table.players[member.pid]
+            if player.stack > 0 or (self.table.hand_running and player.live):
+                others = [p for p in self._alive() if p.pid != member.pid]
+                self._place(player, len(others) + 1)
         del self.members[member.pid]
         self.table.remove_player(member.pid)
         if self.next_date:
@@ -173,6 +238,9 @@ class Room:
             if self.state != "lobby":
                 raise PokerError("La partie a déjà commencé.")
             self._start_playing()
+        elif kind == "settings":
+            self._host_only(member)
+            self._change_settings({k: v for k, v in message.items() if k != "type"})
         elif kind == "add_bot":
             self._host_only(member)
             if self.state == "ended":
@@ -184,7 +252,9 @@ class Room:
         elif kind == "recharge":
             if self.state != "playing":
                 raise PokerError("La partie n'est pas en cours.")
-            self.table.recharge(member.pid)
+            if self.sng:
+                raise PokerError("Pas de recharge en sit and go.")
+            self.table.recharge(member.pid, self._fresh_stack())
         elif kind == "back":
             member.away = False
             member.timeouts = 0
@@ -243,18 +313,29 @@ class Room:
             raise PokerError("Il faut au moins 2 joueurs connectés.")
         self.state = "playing"
         self.ending = False
+        self.places = {}
+        self.clock = self._new_clock()
+        self.clock.run()
+        self._start_hand()
+
+    def _start_hand(self):
+        if self.rising:
+            self.table.set_blinds(*LEVELS[self.clock.level()])
         self.table.start_hand()
 
     def _end(self):
         self.state = "ended"
         self.ending = False
+        self.clock.stop()
         self.summary = self.table.summary()
+        self.summary["mode"] = self.settings["mode"]
+        if self.sng:
+            self.summary["ranking"] = self._standings()
 
     def _rematch(self):
-        old = self.table
         if self._connected() < 2:
             raise PokerError("Il faut au moins 2 joueurs connectés.")
-        self.table = Table(old.start_stack, old.small_blind, old.big_blind)
+        self.table = Table(self.settings["stack"])
         # Les absents perdent leur place, sinon ils paieraient des blinds.
         for pid in [pid for pid, m in self.members.items() if m.socket is None and not m.bot]:
             del self.members[pid]
@@ -280,7 +361,62 @@ class Room:
             "votes": {member.pid: True},
         }
 
+    # ---------- Sit and go ----------
+
+    def _alive(self) -> list:
+        """Les joueurs encore en course dans le sit and go."""
+        return [
+            p for p in self.table.players.values() if p.stack > 0 and p.pid not in self.places
+        ]
+
+    def _place(self, player, place: int):
+        self.places[player.pid] = {
+            "name": player.name,
+            "place": place,
+            "wins": player.wins,
+            "knockouts": player.knockouts,
+        }
+
+    def _eliminate(self):
+        """Donne leur place aux joueurs qui viennent de perdre tous leurs jetons."""
+        busted = [
+            p for p in self.table.players.values() if p.stack == 0 and p.pid not in self.places
+        ]
+        if not busted:
+            return
+        record = self.table.records[-1]["players"] if self.table.records else {}
+        # Éliminés pendant la même main : le plus gros tapis de départ finit devant.
+        busted.sort(key=lambda p: record.get(p.pid, {}).get("stack", 0), reverse=True)
+        first = len(self._alive()) + 1
+        for index, player in enumerate(busted):
+            self._place(player, first + index)
+
+    def _decided(self) -> bool:
+        """Le sit and go est joué : un seul joueur reste, ou plus aucun humain."""
+        if not self.sng:
+            return False
+        alive = self._alive()
+        humans = [p for p in alive if p.pid in self.members and not self.members[p.pid].bot]
+        return len(alive) <= 1 or not humans
+
+    def _standings(self) -> list[dict]:
+        """Le classement : les joueurs restants selon leurs jetons, puis les éliminés."""
+        alive = sorted(self._alive(), key=lambda p: p.stack, reverse=True)
+        for index, player in enumerate(alive):
+            self._place(player, index + 1)
+        return sorted(self.places.values(), key=lambda line: line["place"])
+
     # ---------- Minuteur ----------
+
+    def _result_delay(self) -> float:
+        """Le temps laissé pour voir le résultat de la main avant la suite."""
+        result = self.table.result
+        delay = 7 if result and result["showdown"] else 3.5
+        runout_from = result and result.get("runout_from")
+        if runout_from is not None:
+            # Après un tapis, le tableau sort lentement : on attend la fin.
+            delay += 1.1 + (5 - runout_from) * RUNOUT_TIME_PER_CARD
+        return delay
 
     def _schedule(self):
         """Prépare la prochaine action automatique, si la situation a changé."""
@@ -298,13 +434,11 @@ class Room:
             else:
                 status, delay = "online", self.turn_time + self._deal_time()
             key = (table.hand_no, self.turn_id, status)
+        elif self.ending or self._decided():
+            # La dernière main reste affichée un moment avant le résumé.
+            key, delay = (table.hand_no, "end"), self._result_delay()
         elif self._present_with_chips() >= 2:
-            delay = 7 if table.result and table.result["showdown"] else 3.5
-            runout_from = table.result and table.result.get("runout_from")
-            if runout_from is not None:
-                # Après un tapis, le tableau sort lentement : on attend la fin.
-                delay += 1.1 + (5 - runout_from) * RUNOUT_TIME_PER_CARD
-            key = (table.hand_no, "next")
+            key, delay = (table.hand_no, "next"), self._result_delay()
         else:
             key, delay = (table.hand_no, "paused"), None
 
@@ -329,7 +463,7 @@ class Room:
         """Le temps de l'animation des cartes qui viennent d'être distribuées."""
         table = self.table
         actions = table.records[-1]["actions"] if table.records else []
-        if not actions or actions[-1]["action"] in ("small_blind", "big_blind"):
+        if not actions or actions[-1]["action"] in ("small_blind", "big_blind", "ante"):
             dealt = sum(1 for p in table.players.values() if p.in_hand)
             return 0.5 + 2 * dealt * DEAL_TIME_PER_CARD
         if actions[-1]["street"] != table.phase:
@@ -357,23 +491,47 @@ class Room:
                     member.away = True
             legal = table.legal_actions(table.turn)
             table.act(table.turn, "check" if legal["check"] else "fold")
+        elif key[-1] == "end":
+            self._end()
         elif self._present_with_chips() >= 2:
-            table.start_hand()
+            self._start_hand()
         await self.update()
 
     # ---------- Envoi de l'état ----------
 
     async def update(self):
-        if self.state == "playing" and self.ending and not self.table.hand_running:
-            self._end()
-        if self.state == "playing" and not self.table.hand_running:
+        between_hands = self.state == "playing" and not self.table.hand_running
+        if between_hands and self.sng:
+            self._eliminate()
+        elif between_hands:
             # Partie libre : un bot sans jetons reprend sa recharge gratuite.
             for pid, member in self.members.items():
                 if member.bot and self.table.players[pid].stack == 0:
-                    self.table.recharge(pid)
+                    self.table.recharge(pid, self._fresh_stack())
+        if (
+            self.state == "lobby"
+            and self.sng
+            and len(self.members) >= MAX_PLAYERS
+            and self._present_with_chips() >= 2
+        ):
+            self._start_playing()  # la table est pleine : le sit and go démarre
+        # Les blinds ne montent pas pendant une pause.
+        if self.state == "playing" and not self._paused():
+            self.clock.run()
+        else:
+            self.clock.stop()
         self._schedule()
         connected = [m for m in self.members.values() if m.socket]
         await asyncio.gather(*(self.send(m, self.view(m)) for m in connected))
+
+    def _paused(self) -> bool:
+        return (
+            self.state == "playing"
+            and not self.table.hand_running
+            and not self.ending
+            and not self._decided()
+            and self._present_with_chips() < 2
+        )
 
     @staticmethod
     async def send(member: Member, data: dict):
@@ -382,6 +540,23 @@ class Room:
         except Exception:
             pass  # la déconnexion sera traitée par le serveur
 
+    def _level_view(self) -> dict | None:
+        if not self.rising:
+            return None
+        index = self.clock.level()
+        small, big, ante = LEVELS[index]
+        following = LEVELS[index + 1] if index + 1 < len(LEVELS) else None
+        next_in = self.clock.next_in()
+        return {
+            "number": index + 1,
+            "blinds": [small, big],
+            "ante": ante,
+            "next": following and {"blinds": list(following[:2]), "ante": following[2]},
+            "next_in": None if next_in is None else round(next_in, 1),
+            "running": self.clock.running,
+            "minutes": self.settings["level_time"],
+        }
+
     def view(self, member: Member) -> dict:
         table = self.table.view(member.pid)
         for player in table["players"]:
@@ -389,6 +564,8 @@ class Room:
             player["online"] = bool(other and (other.socket or other.bot))
             player["bot"] = bool(other and other.bot)
             player["away"] = bool(other and other.away)
+            place = self.places.get(player["pid"])
+            player["place"] = place["place"] if place and self.state == "playing" else None
         votes = self.next_date["votes"] if self.next_date else {}
         remaining = self._deadline - time.monotonic() if self._deadline else 0
         return {
@@ -398,13 +575,15 @@ class Room:
             "me": member.pid,
             "host": self.host,
             "ending": self.ending,
+            "settings": self.settings,
             "start_stack": self.table.start_stack,
             "turn_time": self.turn_time,
             "turn_id": self.turn_id,
             "time_left": round(max(0, remaining), 1),
-            "paused": self.state == "playing"
-            and not self.table.hand_running
-            and self._present_with_chips() < 2,
+            "paused": self._paused(),
+            "level": self._level_view(),
+            "alive": len(self._alive()) if self.sng and self.state == "playing" else None,
+            "fresh_stack": self._fresh_stack(),
             "table": table,
             "summary": self.summary,
             "next_date": self.next_date

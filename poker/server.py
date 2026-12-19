@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .engine import PokerError
-from .room import STACKS, TURN_TIMES, Room, new_code
+from .room import Room, check_settings, new_code
 
 STATIC = Path(__file__).parent.parent / "static"
 MAX_ROOMS = 500
@@ -48,8 +48,11 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 
 
 class NewRoom(BaseModel):
+    mode: str = "free"
     stack: int = 1000
     turn_time: int = 30
+    rising: bool = False
+    level_time: int = 5
 
 
 def lan_address() -> str | None:
@@ -64,14 +67,16 @@ def lan_address() -> str | None:
 
 @app.post("/api/rooms")
 async def create_room(options: NewRoom):
-    if options.stack not in STACKS or options.turn_time not in TURN_TIMES:
-        raise HTTPException(400, "Réglages inconnus.")
+    try:
+        settings = check_settings(options.model_dump())
+    except PokerError:
+        raise HTTPException(400, "Réglages inconnus.") from None
     if len(rooms) >= MAX_ROOMS:
         raise HTTPException(503, "Trop de tables ouvertes, réessaie plus tard.")
     code = new_code()
     while code in rooms:
         code = new_code()
-    rooms[code] = Room(code, options.stack, options.turn_time)
+    rooms[code] = Room(code, settings)
     return {"code": code}
 
 

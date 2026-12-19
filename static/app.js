@@ -138,7 +138,9 @@ function connect(extra = {}) {
     } else if (data.type === "state") {
       if (!state || state.code !== data.code) freshView = true;
       state = data;
+      levelDeadline = Date.now() + (data.level?.next_in ?? 0) * 1000;
       render();
+      tickLevel();
     } else if (data.type === "error") {
       toast(data.message);
       render();
@@ -208,8 +210,6 @@ function enter(roomCode, identity) {
 
 function showHome() {
   const identity = nameFields();
-  const stack = h("select", {}, ...[1000, 2000, 5000].map((v) => h("option", { value: v }, number(v))));
-  const time = h("select", {}, ...[20, 30, 60].map((v) => h("option", { value: v, selected: v === 30 }, `${v} secondes`)));
   const codeInput = h("input", { type: "text", maxLength: 6, autocomplete: "off", autocapitalize: "characters", placeholder: "6 caractères" });
 
   const create = async () => {
@@ -218,7 +218,7 @@ function showHome() {
       const response = await fetch("/api/rooms", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stack: Number(stack.value), turn_time: Number(time.value) }),
+        body: JSON.stringify({}),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.detail);
@@ -240,8 +240,8 @@ function showHome() {
       h("p", { class: "muted" }, "Texas Hold'em, de 2 à 9 joueurs, avec des jetons fictifs.")),
     h("div", { class: "stack" },
       ...identity.elements,
-      h("div", { class: "row" }, h("label", {}, "Jetons de départ", stack), h("label", {}, "Temps par tour", time)),
-      h("button", { class: "main", onclick: create }, "Créer une table")),
+      h("button", { class: "main", onclick: create }, "Créer une table"),
+      h("p", { class: "small muted" }, "Tu choisiras la partie libre ou le sit and go dans le salon.")),
     h("div", { class: "or" }, "ou"),
     h("form", { class: "stack", onsubmit: join, noValidate: true },
       h("label", {}, "Code de la table", codeInput),
@@ -274,6 +274,40 @@ function status(player) {
   return player.pid === state.host ? "Hôte" : "Prêt";
 }
 
+const SPEEDS = { 3: "Hyper", 5: "Turbo", 10: "Normal" };
+const ordinal = (place) => `${place}${place === 1 ? "er" : "e"}`;
+
+function settingsText(settings) {
+  const blinds = settings.mode === "sng" || settings.rising
+    ? `blinds qui montent toutes les ${settings.level_time} minutes (${SPEEDS[settings.level_time]})`
+    : "blinds 10 / 20";
+  return `${number(settings.stack)} jetons chacun, ${blinds}, ${settings.turn_time} secondes par tour.`;
+}
+
+// Un choix parmi quelques options, en boutons côte à côte.
+function choice(label, options, value, onPick) {
+  return h("div", { class: "choice", role: "group", "aria-label": label },
+    h("span", { class: "small muted" }, label),
+    h("div", { class: "options" }, options.map(([key, text]) =>
+      h("button", { class: key === value ? "picked" : "", "aria-pressed": key === value, onclick: () => key !== value && onPick(key) }, text))));
+}
+
+function settingsPanel() {
+  const { settings } = state;
+  const pick = (key) => (value) => send({ type: "settings", [key]: value });
+  const sng = settings.mode === "sng";
+  return h("section", { class: "stack" },
+    h("h2", {}, "Réglages"),
+    choice("Mode", [["free", "Partie libre"], ["sng", "Sit and go"]], settings.mode, pick("mode")),
+    h("p", { class: "small muted" }, sng
+      ? "Pas de recharge, blinds qui montent : le dernier joueur avec des jetons gagne. Départ quand la table est pleine ou lancé par toi."
+      : "Recharge gratuite quand tu n'as plus de jetons. Tu décides quand la partie s'arrête."),
+    choice("Jetons de départ", [1000, 1500, 2000, 5000].map((v) => [v, number(v)]), settings.stack, pick("stack")),
+    choice("Temps par tour", [20, 30, 60].map((v) => [v, `${v} s`]), settings.turn_time, pick("turn_time")),
+    !sng && choice("Blinds", [[false, "Fixes, 10 / 20"], [true, "Qui montent"]], settings.rising, pick("rising")),
+    (sng || settings.rising) && choice("Vitesse des blinds", [3, 5, 10].map((v) => [v, `${SPEEDS[v]} · ${v} min`]), settings.level_time, pick("level_time")));
+}
+
 function showLobby() {
   const url = `${inviteBase}/t/${state.code}`;
   const isHost = state.me === state.host;
@@ -292,7 +326,7 @@ function showLobby() {
             ? h("button", { class: "plain danger small", "aria-label": `Retirer ${p.name}`, onclick: () => send({ type: "remove_bot", pid: p.pid }) }, "Retirer")
             : h("span", { class: "small muted" }, status(p))))),
       isHost && state.table.players.length < 9 && h("button", { onclick: () => send({ type: "add_bot" }) }, "Ajouter un bot")),
-    h("p", { class: "small muted" }, `${number(state.start_stack)} jetons chacun, blinds ${state.table.blinds.join(" / ")}, ${state.turn_time} secondes par tour.`),
+    isHost ? settingsPanel() : h("p", { class: "small muted" }, `${state.settings.mode === "sng" ? "Sit and go" : "Partie libre"} : ${settingsText(state.settings)}`),
     isHost
       ? h("button", { class: "main", disabled: ready < 2, onclick: () => send({ type: "start" }) }, ready < 2 ? "Il manque un joueur" : "Commencer la partie")
       : h("p", { class: "muted" }, "L'hôte va lancer la partie."),
@@ -423,11 +457,37 @@ function clock() {
 
 const showResult = () => state.table.phase === "showdown" && !settling;
 
+// ---------- Niveau des blinds ----------
+
+let levelDeadline = 0; // heure (ms) du prochain niveau
+
+function levelBadge() {
+  const { level } = state;
+  if (!level) return null;
+  const ante = level.ante ? ` (${chips(level.ante)})` : "";
+  return h("span", { class: "level small", title: "Niveau des blinds" },
+    `Niv. ${level.number} · ${chips(level.blinds[0])}/${chips(level.blinds[1])}${ante}`,
+    level.next && h("span", { class: "level-clock muted" }, ""));
+}
+
+function tickLevel() {
+  const clock = document.querySelector(".level-clock");
+  if (!clock || !state?.level?.next) return;
+  if (!state.level.running) {
+    clock.textContent = " · en pause";
+    return;
+  }
+  const seconds = Math.max(0, Math.round((levelDeadline - Date.now()) / 1000));
+  clock.textContent = ` · ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+setInterval(tickLevel, 1000);
+
 function playerTag(player) {
   if (showResult() && state.table.result.hands[player.pid]) return state.table.result.hands[player.pid];
   if (!player.online) return "Déconnecté";
   if (player.away) return "Absent";
   if (player.bet) return [`${player.last} `, h("b", {}, chips(player.bet))];
+  if (player.place) return `Éliminé · ${ordinal(player.place)}`;
   if (!player.in_hand) return player.stack ? "Prochaine main" : "Sans jetons";
   return player.last;
 }
@@ -491,7 +551,9 @@ function showGame() {
   const focused = document.activeElement?.id;
   app.replaceChildren(h("div", { class: "game" },
     h("header", { class: "bar" },
-      h("span", { class: "small muted" }, "Table ", h("strong", {}, state.code), state.ending && " · dernière main"),
+      h("span", { class: "small muted" }, "Table ", h("strong", {}, state.code), state.ending && " · dernière main",
+        state.alive && ` · ${plural(state.alive, "joueur")} en course`),
+      levelBadge(),
       h("div", {},
         h("button", { class: "plain", onclick: showHistory }, "Historique"),
         h("button", { class: "plain", onclick: showMenu }, "Menu"))),
@@ -527,9 +589,12 @@ function controls(me) {
       h("button", { class: "main", onclick: () => send({ type: "back" }) }, "Je suis là")];
   }
   if (!legal.fold) {
-    if (me.stack === 0 && !(table.turn && me.in_hand)) {
+    if (me.place) {
+      return h("p", { class: "wait muted" }, `Tu termines ${ordinal(me.place)}. La partie continue sans toi.`);
+    }
+    if (me.stack === 0 && !(table.turn && me.in_hand) && state.settings.mode !== "sng") {
       return [h("p", { class: "wait muted" }, "Tu n'as plus de jetons."),
-        h("button", { class: "main", onclick: () => send({ type: "recharge" }) }, `Reprendre ${number(state.start_stack)} jetons gratuits`)];
+        h("button", { class: "main", onclick: () => send({ type: "recharge" }) }, `Reprendre ${number(state.fresh_stack)} jetons gratuits`)];
     }
     let text = "La prochaine main arrive.";
     if (player) text = `${player.name} réfléchit.`;
@@ -707,9 +772,12 @@ function summaryFacts() {
 }
 
 function summaryText() {
-  const lines = state.summary.ranking.map((line, index) => `${index + 1}. ${line.name} : ${signed(line.net)}`);
+  const sng = state.summary.mode === "sng";
+  const lines = state.summary.ranking.map((line, index) => sng
+    ? `${ordinal(line.place)} ${line.name}`
+    : `${index + 1}. ${line.name} : ${signed(line.net)}`);
   const facts = summaryFacts().map(([title, text]) => `${title} : ${text}`);
-  return [`Soirée poker, ${plural(state.summary.hands, "main")}`, ...lines, "", ...facts, "", "Jetons fictifs."].join("\n");
+  return [`${sng ? "Sit and go" : "Soirée poker"}, ${plural(state.summary.hands, "main")}`, ...lines, "", ...facts, "", "Jetons fictifs."].join("\n");
 }
 
 function dateSection(isHost) {
@@ -746,11 +814,16 @@ function showSummary() {
   }
   app.replaceChildren(h("div", { class: "page summary" },
     h("header", { class: "stack" }, h("h1", {}, "Résumé de la soirée"), h("p", { class: "muted" }, `${plural(summary.hands, "main jouée").replace("main jouées", "mains jouées")} avec des jetons fictifs.`)),
-    h("table", { class: "ranking" },
-      h("thead", {}, h("tr", {}, h("th", {}, "Joueur"), h("th", {}, "Pots gagnés"), h("th", {}, "Éliminés"), h("th", {}, "Bilan"))),
-      h("tbody", {}, summary.ranking.map((line) => h("tr", {},
-        h("td", {}, line.name), h("td", {}, line.wins), h("td", {}, line.knockouts),
-        h("td", { class: line.net > 0 ? "up" : "" }, signed(line.net)))))),
+    summary.mode === "sng"
+      ? h("table", { class: "ranking" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Place"), h("th", {}, "Joueur"), h("th", {}, "Pots gagnés"), h("th", {}, "Éliminés"))),
+        h("tbody", {}, summary.ranking.map((line) => h("tr", { class: line.place === 1 ? "up" : "" },
+          h("td", {}, ordinal(line.place)), h("td", {}, line.name), h("td", {}, line.wins), h("td", {}, line.knockouts)))))
+      : h("table", { class: "ranking" },
+        h("thead", {}, h("tr", {}, h("th", {}, "Joueur"), h("th", {}, "Pots gagnés"), h("th", {}, "Éliminés"), h("th", {}, "Bilan"))),
+        h("tbody", {}, summary.ranking.map((line) => h("tr", {},
+          h("td", {}, line.name, line.left && h("span", { class: "small muted" }, " (parti)")), h("td", {}, line.wins), h("td", {}, line.knockouts),
+          h("td", { class: line.net > 0 ? "up" : "" }, signed(line.net)))))),
     h("dl", { class: "facts" }, summaryFacts().map(([title, text]) => h("div", {}, h("dt", {}, title), h("dd", {}, text)))),
     h("button", { onclick: () => share(summaryText()) }, "Partager le résumé"),
     isHost

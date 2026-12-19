@@ -243,3 +243,134 @@ def test_bot_never_makes_an_illegal_choice():
         table.start_hand()
         while table.hand_running:
             table.act(table.turn, *strategy.choose(table, table.turn, rng))
+
+
+# ---------- Réglages, blinds qui montent et sit and go ----------
+
+
+def test_host_changes_settings_in_the_lobby(client):
+    assert client.post("/api/rooms", json={"mode": "poker"}).status_code == 400
+    assert client.post("/api/rooms", json={"level_time": 7}).status_code == 400
+    code = client.post("/api/rooms", json={"mode": "sng", "stack": 1500}).json()["code"]
+    with client.websocket_connect("/ws") as a, client.websocket_connect("/ws") as b:
+        _, state = join(a, code, "Ana")
+        assert state["settings"]["mode"] == "sng" and state["level"]["blinds"] == [10, 20]
+        assert state["table"]["players"][0]["stack"] == 1500
+        join(b, code, "Bob")
+        b.send_json({"type": "settings", "stack": 2000})
+        assert "hôte" in read_until(b, lambda d: d["type"] == "error")["message"]
+        for wrong in [{"stack": 7}, {"rising": 1}, {"couleur": "rouge"}]:
+            a.send_json({"type": "settings", **wrong})
+            assert read_until(a, lambda d: d["type"] == "error")
+        a.send_json({"type": "settings", "mode": "free", "stack": 5000, "rising": True, "level_time": 3})
+        state = read_until(a, lambda d: d["type"] == "state" and d["settings"]["stack"] == 5000)
+        assert state["settings"]["mode"] == "free" and state["level"]["minutes"] == 3
+        assert all(p["stack"] == 5000 for p in state["table"]["players"])
+
+
+def test_rising_blinds_in_free_play():
+    async def run():
+        room = Room("ABCDEF", {"rising": True, "level_time": 3})
+        a, b = room.join("A"), room.join("B")
+        await room.connect(a, FakeSocket())
+        await room.connect(b, FakeSocket())
+        await room.handle(a, {"type": "start"})
+        assert room.table.big_blind == 20 and a.socket.last["level"]["number"] == 1
+        room.clock.elapsed += 6.5 * 60  # deux niveaux de 3 minutes passent
+        turn = room.members[room.table.turn]
+        await room.handle(turn, {"type": "action", "action": "fold", "turn_id": room.turn_id})
+        assert a.socket.last["level"]["number"] == 3
+        room._start_hand()
+        assert (room.table.small_blind, room.table.big_blind) == (25, 50)
+        # Une recharge ou un nouveau venu reçoit toujours 50 grosses blinds.
+        assert room._fresh_stack() == 2500
+        late = room.join("Retard")
+        assert room.table.players[late.pid].stack == 2500
+        room.close()
+
+    asyncio.run(run())
+
+
+def test_sit_and_go_starts_when_the_table_is_full():
+    async def run():
+        room = Room("ABCDEF", {"mode": "sng"})
+        host = room.join("Hôte")
+        await room.connect(host, FakeSocket())
+        for _ in range(7):
+            await room.handle(host, {"type": "add_bot"})
+        assert room.state == "lobby"
+        await room.handle(host, {"type": "add_bot"})  # 9e joueur
+        assert room.state == "playing"
+        with pytest.raises(PokerError):
+            room.join("Retard")  # trop tard pour s'asseoir
+        room.close()
+
+    asyncio.run(run())
+
+
+def test_sit_and_go_is_played_to_the_end():
+    async def run():
+        room = Room("ABCDEF", {"mode": "sng"}, speed=0.01)
+        members = []
+        for name in ["A", "B", "C"]:
+            member = room.join(name)
+            await room.connect(member, FakeSocket())
+            members.append(member)
+        await room.handle(members[0], {"type": "start"})
+        with pytest.raises(PokerError):
+            await room.handle(members[0], {"type": "recharge"})
+        # Tout le monde part à tapis jusqu'à ce qu'il ne reste qu'un joueur.
+        for _ in range(3000):
+            if room.state == "ended":
+                break
+            table = room.table
+            if table.hand_running:
+                legal = table.legal_actions(table.turn)
+                if "raise" in legal:
+                    move = {"action": "raise", "amount": legal["raise"]["max"]}
+                else:
+                    move = {"action": "call" if legal["call"] else "check"}
+                member = room.members[table.turn]
+                await room.handle(member, {"type": "action", **move, "turn_id": room.turn_id})
+            else:
+                await asyncio.sleep(0.01)
+        assert room.state == "ended"
+        ranking = room.summary["ranking"]
+        assert [line["place"] for line in ranking] == [1, 2, 3]
+        winner = next(p for p in room.table.players.values() if p.name == ranking[0]["name"])
+        assert winner.stack == 3000
+        assert room.summary["mode"] == "sng"
+        room.close()
+
+    asyncio.run(run())
+
+
+def test_sit_and_go_ends_when_no_human_is_left():
+    async def run():
+        room = Room("ABCDEF", {"mode": "sng"}, speed=0.01)
+        human = room.join("Moi")
+        await room.connect(human, FakeSocket())
+        await room.handle(human, {"type": "add_bot"})
+        await room.handle(human, {"type": "add_bot"})
+        quitter = room.join("Parti")
+        await room.connect(quitter, FakeSocket())
+        await room.handle(human, {"type": "start"})
+        room.leave(quitter)  # abandonner donne la place actuelle
+        assert room.places[quitter.pid]["place"] == 4
+        while room.table.hand_running:
+            legal = room.table.legal_actions(room.table.turn)
+            room.table.act(room.table.turn, "check" if legal["check"] else "fold")
+        bots = [p for p in room.table.players.values() if p.pid != human.pid]
+        bots[0].stack += room.table.players[human.pid].stack
+        room.table.players[human.pid].stack = 0
+        await room.update()
+        assert room.places[human.pid]["place"] == 3
+        for _ in range(100):
+            if room.state == "ended":
+                break
+            await asyncio.sleep(0.01)
+        ranking = room.summary["ranking"]
+        assert [line["name"] for line in ranking] == [bots[0].name, bots[1].name, "Moi", "Parti"]
+        room.close()
+
+    asyncio.run(run())
