@@ -611,6 +611,26 @@ input[type="checkbox"] { width: 20px; height: 20px; accent-color: var(--accent);
 .tally { list-style: none; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 18px; }
 .tally li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .down { color: var(--danger); }
+.accuracy { display: flex; align-items: baseline; gap: 12px; }
+.accuracy strong { flex: none; font: 600 2.4rem/1 var(--serif); color: var(--accent); }
+.kinds { list-style: none; padding: 0; display: grid; gap: 12px; }
+.kinds li { display: grid; gap: 5px; }
+.kinds .line { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: .95rem; }
+.kind-bar { display: flex; gap: 2px; height: 8px; border-radius: 999px; overflow: hidden; background: var(--surface); }
+.kind-bar .ok { background: #7bc96f; }
+.kind-bar .ko { background: #ef6a5a; }
+.street li.rated { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.street li.rated b { color: var(--r); }
+.street li.verdict-note {
+  display: grid;
+  gap: 4px;
+  margin: 4px 0 8px;
+  padding: 8px 10px;
+  border-left: 2px solid var(--r);
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--r) 9%, transparent);
+}
+.verdict-note .advice-line { color: var(--muted); }
 .history .hand header { justify-content: space-between; }
 
 /* ---------- Entraîneur ---------- */

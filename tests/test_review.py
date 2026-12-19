@@ -175,6 +175,40 @@ def test_best_move_mistake_and_key_moment():
     assert moment["hand"] == 2 and moment["net"] == 110 and "gagnes" in moment["text"]
 
 
+def test_each_rating_says_what_kind_of_decision_it_was():
+    assert only(record(nine("As Ad"), blinds() + [("preflop", "C", "fold", 0)], button="I"), "C")[0]["kind"] == "ouverture"
+    players = nine("Ac 9d", hero_seat=8)
+    players[8] = ("I", 8, 200, "Ac 9d")
+    shove = record(players, blinds() + [("preflop", p, "fold", 0) for p in "CDEFGH"] + [("preflop", "I", "raise", 200)],
+                   button="I")
+    assert only(shove, "I")[0]["kind"] == "tapis"
+    assert only(all_in_call("Ac 5d", shover_stack=100), "B")[0]["kind"] == "payer"
+    check_fold = record(
+        nine("Kc 7d", hero_seat=1),
+        blinds() + [("preflop", p, "fold", 0) for p in "CDEFGHI"] + [("preflop", "A", "call", 10), ("preflop", "B", "fold", 0)],
+        button="I",
+    )
+    assert only(check_fold, "B")[0]["kind"] == "check"
+    facing = record(nine("As Ad", hero_seat=3), blinds() + [("preflop", "C", "raise", 60), ("preflop", "D", "fold", 0)],
+                    button="I")
+    assert only(facing, "D")[0]["kind"] == "relance"
+
+
+def test_accuracy_and_the_point_to_work_on():
+    hands = [
+        record(nine("As Ad"), blinds() + [("preflop", "C", "fold", 0)], button="I", hand=1),  # gaffe
+        record(nine("Ah Qd"), blinds() + [("preflop", "C", "raise", 60)], button="I", hand=2),  # meilleur
+        record(nine("8c 3d"), blinds() + [("preflop", "C", "fold", 0)], button="I", hand=3),  # bon, évident
+    ]
+    report = review_player(hands, "C")
+    assert report["rated"] == 3 and report["important"] == 2 and report["accuracy"] == 50
+    assert report["kinds"] == [{"kind": "ouverture", "label": "Ouvertures", "theme": "ouverture", "good": 2, "bad": 1}]
+    assert report["weakest"]["theme"] == "ouverture"
+    assert [d["hand"] for d in report["details"]] == [1, 2, 3] and set(report["hands"]) == {"1", "2", "3"}
+    clean = review_player(hands[1:], "C")
+    assert clean["accuracy"] == 100 and clean["weakest"] is None
+
+
 # ---------- Avec le vrai moteur ----------
 
 
@@ -219,5 +253,19 @@ def test_review_never_reads_the_opponents_cards():
             for pid, info in rec["players"].items():
                 if pid != hero:
                     info["cards"] = ["??", "??"]
-        assert review_player(blind, hero) == report
+        judged = {key: value for key, value in report.items() if key != "hands"}
+        assert {key: value for key, value in review_player(blind, hero).items() if key != "hands"} == judged
         assert report["decisions"] > 0 and sum(report["counts"].values()) == report["rated"]
+
+
+def test_hand_replays_show_only_what_the_table_showed():
+    records = play_hands(count=80)
+    by_hand = {rec["hand"]: rec for rec in records}
+    report = review_player(records, "p1")
+    assert report["hands"]
+    for number, view in report["hands"].items():
+        rec = by_hand[int(number)]
+        assert view["cards"] == rec["players"]["p1"]["cards"]
+        showdown = rec["result"]["showdown"]
+        assert set(view["shown"]) <= (set(rec["result"]["hands"]) if showdown else set())
+        assert "p1" not in view["shown"] and len(view["actions"]) == len(rec["actions"])

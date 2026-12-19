@@ -310,6 +310,9 @@ class Room:
         if kind == "emote":
             await self._emote(member, message.get("emote"))
             return
+        if kind == "review_details":
+            await self._send_review_details(member)
+            return
         if kind == "action":
             self._check_turn(message)
             self.table.act(member.pid, message.get("action"), message.get("amount", 0))
@@ -363,6 +366,22 @@ class Room:
         else:
             raise PokerError("Message inconnu.")
         await self.update()
+
+    def _review_summary(self, pid: str) -> dict | None:
+        """La review sans le détail des mains : elle part avec chaque état de la table."""
+        mine = self.reviews.get(pid) if self.state == "ended" else None
+        if not mine:
+            return None
+        summary = {key: value for key, value in mine.items() if key not in ("details", "hands")}
+        summary["detail_count"] = len(mine["details"])
+        return summary
+
+    async def _send_review_details(self, member: Member):
+        """Le détail main par main, envoyé seulement quand le joueur l'ouvre."""
+        mine = self.reviews.get(member.pid) if self.state == "ended" else None
+        if not mine:
+            raise PokerError("Pas de review pour cette partie.")
+        await self.send(member, {"type": "review_details", "details": mine["details"], "hands": mine["hands"]})
 
     async def _emote(self, member: Member, emote):
         if emote not in EMOTES:
@@ -744,7 +763,7 @@ class Room:
             "level": self._level_view(),
             "alive": len(self._alive()) if self.sng and self.state == "playing" else None,
             "fresh_stack": self._fresh_stack(),
-            "review": self.reviews.get(member.pid) if self.state == "ended" else None,
+            "review": self._review_summary(member.pid),
             "reviewing": self.state == "ended" and self.reviewing,
             "table": table,
             "summary": self.summary,

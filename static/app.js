@@ -197,6 +197,8 @@ function connect(extra = {}) {
       render();
     } else if (data.type === "emote") {
       showEmote(data);
+    } else if (data.type === "review_details") {
+      showReviewDetails(data);
     } else if (data.type === "error") {
       autoTurn = null;
       toast(data.message);
@@ -1126,17 +1128,17 @@ let historyList = null;
 function actionText(action) {
   const amount = chips(action.amount);
   const text = {
-    small_blind: `posts small blind ${amount}`,
-    big_blind: `posts big blind ${amount}`,
-    ante: `posts ante ${amount}`,
-    fold: "folds",
-    check: "checks",
-    call: `calls ${amount}`,
-    bet: `bets ${amount}`,
-    raise: `raises to ${amount}`,
-    leave: "leaves the table",
+    small_blind: `paie la petite blind ${amount}`,
+    big_blind: `paie la grosse blind ${amount}`,
+    ante: `paie l'ante ${amount}`,
+    fold: "se couche",
+    check: "checke",
+    call: `suit ${amount}`,
+    bet: `mise ${amount}`,
+    raise: `relance à ${amount}`,
+    leave: "quitte la table",
   }[action.action] || action.action;
-  return action.all_in ? `${text} (all-in)` : text;
+  return action.all_in ? `${text} (tapis)` : text;
 }
 
 function historyHand(entry) {
@@ -1173,10 +1175,10 @@ function historyHand(entry) {
           h("b", {}, name(a.player)), " ", actionText(a)))));
     }),
     result && h("section", { class: "street" },
-      result.showdown && h("h4", {}, "Showdown"),
+      result.showdown && h("h4", {}, "Abattage"),
       h("ol", {},
         Object.entries(result.hands).map(([pid, hand]) => h("li", {},
-          h("b", {}, name(pid)), " shows ", mini(entry.players[pid]?.cards || []), ` ${hand.toLowerCase()}`)),
+          h("b", {}, name(pid)), " montre ", mini(entry.players[pid]?.cards || []), ` ${hand.toLowerCase()}`)),
         result.winners.map((w) => h("li", { class: "won" },
           h("b", {}, w.name), ` gagne ${chips(w.amount)}`, w.hand && ` (${w.hand.toLowerCase()})`)))));
 }
@@ -1322,29 +1324,81 @@ function reviewSection() {
     ["inaccuracy", counts.inaccuracy], ["mistake", counts.mistake], ["blunder", counts.blunder],
   ];
   const noted = `${review.rated} ${review.rated > 1 ? "décisions notées" : "décision notée"} sur ${review.decisions}`;
+  const weakest = review.weakest;
   return h("section", { class: "stack review" },
     h("h2", {}, "Ta review"),
     h("p", { class: "small muted" }, `${noted}. Seuls les cas clairs sont notés, et la review juge la décision, jamais le résultat.`),
+    review.accuracy !== null && h("div", { class: "accuracy" },
+      h("strong", {}, `${review.accuracy} %`),
+      h("span", { class: "small muted" }, `de précision sur ${plural(review.important, "décision importante")}. Les abandons évidents ne comptent pas.`)),
     review.key && keyMoment(review.key),
     review.best && decisionCard("Ton meilleur coup", review.best),
     review.mistake && decisionCard("Une erreur à travailler", review.mistake),
     !review.best && !review.mistake && h("p", { class: "muted" }, "Aucun cas clair à noter dans cette partie."),
     h("ul", { class: "tally", "aria-label": "Tes notes" }, tally.map(([rating, count, label]) =>
       h("li", {}, badge(rating, label), h("strong", {}, count)))),
-    review.details.length > 0 && h("button", { onclick: showReviewDetails }, "Voir toutes les décisions notées"));
+    review.kinds.length > 0 && h("ul", { class: "kinds", "aria-label": "Par type de décision" }, review.kinds.map(kindLine)),
+    weakest?.theme && h("button", { onclick: () => window.open(`/entrainement?theme=${weakest.theme}`, "_blank", "noopener") },
+      `S'entraîner : ${weakest.label.toLowerCase()}`),
+    review.detail_count > 0 && h("button", { onclick: () => send({ type: "review_details" }) }, "Revoir les mains notées"));
 }
 
-function showReviewDetails() {
-  const { review } = state;
-  const dialog = h("dialog", { class: "wide", "aria-label": "Décisions notées", onclose: () => dialog.remove() },
+function kindLine(kind) {
+  const total = kind.good + kind.bad;
+  return h("li", {},
+    h("div", { class: "line" }, h("span", {}, kind.label),
+      h("span", { class: "small muted" }, kind.bad ? `${kind.good} bien jouées · ${kind.bad} à revoir` : `${kind.good} bien jouées`)),
+    h("div", { class: "kind-bar", role: "img", "aria-label": `${kind.good} sur ${total} bien jouées` },
+      h("i", { class: "ok", style: `flex: ${kind.good}` }), kind.bad > 0 && h("i", { class: "ko", style: `flex: ${kind.bad}` })));
+}
+
+function reviewHand(view, items) {
+  const rated = new Map(items.map((item) => [item.index, item]));
+  const name = (pid) => view.names[pid] ?? "?";
+  const mini = (cards) => h("span", { class: "minis" }, cards.map((c) => card(c, "mini")));
+  const streets = [];
+  view.actions.forEach((action, index) => {
+    if (streets.at(-1)?.street !== action.street) streets.push({ street: action.street, lines: [] });
+    const item = rated.get(index);
+    streets.at(-1).lines.push(h("li", { class: `${action.player === state.me ? "self" : ""}${item ? ` rated r-${item.rating}` : ""}` },
+      h("b", {}, name(action.player)), " ", actionText(action), item && [" ", badge(item.rating)]));
+    if (item) {
+      streets.at(-1).lines.push(h("li", { class: `verdict-note r-${item.rating}` },
+        h("strong", {}, item.title), " ", item.text, item.advice && h("span", { class: "advice-line" }, item.advice)));
+    }
+  });
+  return h("article", { class: "hand" },
+    h("header", {},
+      h("h3", {}, `Main ${view.hand}`),
+      view.net !== 0 && h("strong", { class: view.net > 0 ? "up" : "down" }, signed(view.net))),
+    h("div", { class: "hand-cards" },
+      h("span", { class: "small muted" }, "Tes cartes ", mini(view.cards)),
+      view.board.length > 0 && h("span", { class: "small muted" }, "Tableau ", mini(view.board))),
+    streets.map(({ street, lines }) => {
+      const [from, to] = STREET_CARDS[street];
+      return h("section", { class: "street" },
+        h("h4", {}, STREETS[street], to > from && view.board.length >= to && mini(view.board.slice(from, to))),
+        h("ol", {}, lines));
+    }),
+    (Object.keys(view.shown).length > 0 || view.winners.length > 0) && h("section", { class: "street" },
+      Object.keys(view.shown).length > 0 && h("h4", {}, "Abattage"),
+      h("ol", {},
+        Object.entries(view.shown).map(([pid, cards]) => h("li", {},
+          h("b", {}, name(pid)), " montre ", mini(cards), view.hands[pid] ? ` ${view.hands[pid].toLowerCase()}` : "")),
+        view.winners.map((w) => h("li", { class: "won" },
+          h("b", {}, w.name), ` gagne ${chips(w.amount)}`, w.hand && ` (${w.hand.toLowerCase()})`)))));
+}
+
+function showReviewDetails({ details, hands }) {
+  document.querySelectorAll("dialog.review-details").forEach((old) => old.remove());
+  const numbers = Object.keys(hands).map(Number).sort((a, b) => a - b);
+  const dialog = h("dialog", { class: "wide review-details", "aria-label": "Mains notées", onclose: () => dialog.remove() },
     h("div", { class: "dialog-head" },
-      h("h2", {}, "Décisions notées"),
+      h("h2", {}, "Mains notées"),
       h("button", { class: "icon", "aria-label": "Fermer", onclick: () => dialog.close() }, icon("close"))),
-    h("div", { class: "history" }, review.details.map((item) => h("article", { class: "hand" },
-      h("header", {}, h("h3", {}, item.title), badge(item.rating)),
-      situation(item),
-      h("p", {}, `${item.action}. ${item.text}`),
-      item.advice && h("p", { class: "advice small" }, item.advice)))));
+    h("div", { class: "history" },
+      h("p", { class: "small muted" }, "Chaque main notée, rejouée avec ce que tu voyais : tes cartes, le tableau et les mains montrées à l'abattage."),
+      numbers.map((number) => reviewHand(hands[number], details.filter((item) => item.hand === number)))));
   document.body.append(dialog);
   dialog.showModal();
 }
@@ -1750,7 +1804,13 @@ if (invitation) {
   if (store.get(`token-${code}`)) connect();
   else showJoin();
 } else if (location.pathname === "/entrainement") {
-  showTrainer();
+  const theme = new URLSearchParams(location.search).get("theme");
+  history.replaceState(null, "", "/entrainement");
+  if (theme && store.get("adult") === "1") {
+    loadThemes().then((found) => (found.some((t) => t.key === theme) ? startTraining(theme) : showTrainer())).catch(showTrainer);
+  } else {
+    showTrainer();
+  }
 } else {
   showHome();
 }

@@ -58,6 +58,18 @@ DRAW_MARGIN = 0.04  # même chose pour un tirage
 BRILLIANT_PERCENT = 15  # payer un tapis avec une main hors des 15 % meilleures, à bon escient
 EQUITY_SAMPLES = 1500
 MAX_DETAILS = 40  # décisions notées envoyées au joueur, au plus
+# Les types de décision : leur nom, et le thème de l'entraîneur qui les travaille.
+KINDS = {
+    "ouverture": ("Ouvertures", "ouverture"),
+    "tapis": ("Tapis ou couche", "tapis"),
+    "relance": ("Face à une relance", None),
+    "payer": ("Tapis à payer", "payer"),
+    "tirage": ("Tirages", "tirage"),
+    "check": ("Checks gratuits", None),
+}
+GOOD = {"brilliant", "best", "great", "good"}
+# La précision ne compte que les décisions importantes : un abandon évident (« Bon ») n'y entre pas.
+IMPORTANT_GOOD = {"brilliant", "best", "great"}
 
 RATINGS = ["brilliant", "best", "great", "good", "inaccuracy", "mistake", "blunder"]
 LABELS = {
@@ -501,31 +513,44 @@ def _judge_draw(spot):
 
 
 def judge(spot):
-    """La note d'une décision, ou None si ce n'est pas un cas clair."""
+    """La note d'une décision, ou None si ce n'est pas un cas clair.
+
+    La note dit aussi de quel type de décision il s'agit (kind) : ouverture,
+    tapis ou couche, relance, tapis à payer, tirage ou check gratuit.
+    """
+    kind, verdict = _judge(spot)
+    if verdict is not None:
+        verdict["kind"] = kind
+    return verdict
+
+
+def _judge(spot):
     if spot.action == "fold" and spot.to_call == 0:
-        return _verdict(spot, "blunder", "Couché sans raison",
+        return "check", _verdict(spot, "blunder", "Couché sans raison",
             "Personne n'avait misé : tu pouvais checker et voir la suite gratuitement.",
             "Quand le check est possible, ne te couche jamais : c'est gratuit.")
     if spot.street == "preflop":
         if spot.shover_bb is not None and spot.no_more_betting and spot.action in ("call", "fold"):
-            return _judge_all_in_preflop(spot)
+            return "payer", _judge_all_in_preflop(spot)
         if spot.first_in and spot.position != "BB":
-            return _judge_first_in(spot)
+            return ("tapis" if spot.depth <= SHORT_STACK else "ouverture"), _judge_first_in(spot)
         if spot.raises == 0 and spot.position != "BB":
             # Des joueurs ont seulement suivi : seuls les cas évidents sont notés.
             hand = spot.hand_class
             if hand in PREMIUM and spot.action == "fold":
-                return _verdict(spot, "blunder", "Main premium jetée", f"Personne n'avait relancé et tu tenais {hand}.")
+                return "ouverture", _verdict(spot, "blunder", "Main premium jetée",
+                    f"Personne n'avait relancé et tu tenais {hand}.")
             if hand in PREMIUM and spot.action in ("bet", "raise"):
-                return _verdict(spot, "best", "Relance de valeur", f"Avec {hand}, relancer fait payer ceux qui ont suivi.")
+                return "ouverture", _verdict(spot, "best", "Relance de valeur",
+                    f"Avec {hand}, relancer fait payer ceux qui ont suivi.")
             if hand in PREMIUM and spot.action == "call":
-                return _verdict(spot, "inaccuracy", "Main forte jouée petit",
+                return "ouverture", _verdict(spot, "inaccuracy", "Main forte jouée petit",
                     f"Avec {hand}, relance pour faire payer les joueurs qui ont seulement suivi.")
-            return None
+            return None, None
         if spot.raises >= 1:
-            return _judge_facing_raise(spot)
-        return None
-    return _judge_draw(spot)
+            return "relance", _judge_facing_raise(spot)
+        return None, None
+    return "tirage", _judge_draw(spot)
 
 
 def _action_text(spot) -> str:
@@ -604,17 +629,55 @@ def key_moment(records, hero: str):
 # ---------- La review d'un joueur ----------
 
 
+def hand_view(record, hero: str) -> dict:
+    """Une main telle que le joueur l'a vue : ses cartes, le tableau, les actions et l'abattage."""
+    players = record["players"]
+    result = record.get("result") or {}
+    shown = set(result.get("hands", {})) if result.get("showdown") else set()
+    return {
+        "hand": record["hand"],
+        "net": _net(record, hero) if result else 0,
+        "cards": players[hero]["cards"],
+        "board": record.get("board") or [],
+        "names": {pid: info["name"] for pid, info in players.items()},
+        # Les cartes des autres, seulement si elles ont été montrées à l'abattage.
+        "shown": {pid: players[pid]["cards"] for pid in shown if pid != hero},
+        "hands": {pid: name for pid, name in result.get("hands", {}).items() if pid in shown},
+        "actions": [
+            {
+                **{key: action[key] for key in ("street", "player", "action", "amount")},
+                "all_in": action.get("stack") == 0 and action["action"] in ("call", "bet", "raise"),
+            }
+            for action in record["actions"]
+        ],
+        "winners": [{"name": w["name"], "amount": w["amount"], "hand": w["hand"]} for w in result.get("winners", [])],
+    }
+
+
+def _by_kind(rated) -> list[dict]:
+    lines = []
+    for kind, (label, theme) in KINDS.items():
+        mine = [r for r in rated if r["kind"] == kind]
+        if mine:
+            good = sum(r["rating"] in GOOD for r in mine)
+            lines.append({"kind": kind, "label": label, "theme": theme, "good": good, "bad": len(mine) - good})
+    return lines
+
+
 def review_player(records, hero: str, seed: int = 0) -> dict:
     """Toutes les décisions du joueur, les cas clairs notés, le meilleur coup et une erreur."""
     decisions, rated = 0, []
+    by_hand = {}
     for record in records:
         for spot in spots(record, hero, seed):
             decisions += 1
             verdict = judge(spot)
             if verdict is None:
                 continue
+            by_hand[spot.hand] = record
             rated.append({
                 "hand": spot.hand,
+                "index": spot.index,
                 "street": spot.street,
                 "cards": spot.cards,
                 "board": spot.board,
@@ -630,14 +693,25 @@ def review_player(records, hero: str, seed: int = 0) -> dict:
     worst = max(bad, key=lambda r: (RATINGS.index(r["rating"]), r["pot"]), default=None)
     # Le détail : les erreurs et les beaux coups d'abord, puis les décisions simples.
     details = sorted(rated, key=lambda r: (r["rating"] == "good", r["hand"]))[:MAX_DETAILS]
-    details.sort(key=lambda r: r["hand"])
+    details.sort(key=lambda r: (r["hand"], r["index"]))
+    important = [r for r in rated if r["rating"] != "good"]
+    kinds = _by_kind(rated)
+    # Le point à travailler : le type de décision qui a le plus d'erreurs.
+    weakest = max((k for k in kinds if k["bad"]), key=lambda k: (k["bad"], k["bad"] / (k["good"] + k["bad"])),
+                  default=None)
     return {
         "decisions": decisions,
         "rated": len(rated),
         "counts": counts,
+        "accuracy": round(100 * sum(r["rating"] in IMPORTANT_GOOD for r in important) / len(important))
+        if important else None,
+        "important": len(important),
+        "kinds": kinds,
+        "weakest": weakest,
         "best": best,
         "mistake": worst,
         "details": details,
+        "hands": {str(hand): hand_view(by_hand[hand], hero) for hand in sorted({r["hand"] for r in details})},
         "key": key_moment(records, hero),
     }
 

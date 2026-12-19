@@ -163,7 +163,8 @@ Les soirées de test ne sont plus un préalable : la V1 a été faite sans les a
 Sans abonnement pour l'instant.
 
 - [x] Entraîneur : 5 thèmes, notés par la review, progression gardée sur l'appareil
-- [ ] Review détaillée
+- [x] Review détaillée : précision, bilan par type de décision, mains notées rejouées, lien vers l'entraîneur
+- [x] Historique des mains en français
 - [ ] Comptes
 - [ ] Niveaux et surnoms
 - [ ] 2 contre 2
@@ -209,6 +210,13 @@ En V1, seuls les cas clairs sont notés :
 - se coucher alors que le check était gratuit.
 
 Les autres décisions ne sont pas notées. La review montre d'abord le meilleur coup, puis une seule erreur à travailler, et le moment clé : la main qui a le plus fait bouger ton tapis. Chaque joueur reçoit seulement la sienne.
+
+En V2, la review devient détaillée :
+
+- une précision : la part des décisions importantes bien jouées (les abandons évidents ne comptent pas) ;
+- un bilan par type de décision : ouvertures, tapis ou couche, face à une relance, tapis à payer, tirages, checks gratuits ;
+- un bouton vers l'exercice de l'entraîneur qui travaille le point le plus faible ;
+- les mains notées rejouées action par action, avec ce que le joueur voyait : ses cartes, le tableau et les mains montrées à l'abattage. Ce détail n'est envoyé que lorsque le joueur l'ouvre.
 
 Les niveaux (Débutant, Initié, Régulier, Solide, Expert, Maître) attendent que la review soit jugée fiable. Le 2 contre 2 et Blind Bluff n'y comptent pas.
 

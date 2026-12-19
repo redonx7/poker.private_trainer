@@ -591,6 +591,17 @@ def test_each_player_gets_a_private_review_at_the_end():
         bot = next(pid for pid, m in room.members.items() if m.bot)
         assert bot not in room.reviews and room.view(fan)["review"] is None
         assert sockets[0].last["review"] == mine  # envoyée dès qu'elle est prête
+        assert "details" not in mine and "hands" not in mine  # le détail ne part qu'à la demande
+
+        await room.handle(a, {"type": "review_details"})
+        detail = sockets[0].last
+        assert detail["type"] == "review_details" and len(detail["details"]) == mine["detail_count"]
+        for view in detail["hands"].values():
+            # Ses cartes, et celles des autres seulement si elles ont été montrées.
+            assert a.pid not in view["shown"]
+            assert set(view["shown"]) <= set(view["hands"])
+        with pytest.raises(PokerError):
+            await room.handle(fan, {"type": "review_details"})
         room.close()
 
     asyncio.run(run())
