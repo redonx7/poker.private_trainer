@@ -128,9 +128,12 @@ def play(scenario):
 def test_slow_player_is_folded_then_marked_away():
     async def scenario(room, members):
         assert room.table.turn == members[0].pid
-        await asyncio.sleep(0.36)  # 30 s de réflexion dépassées
+        await asyncio.sleep(0.36)  # 30 s de réflexion dépassées : la réserve prend le relais
+        assert not room.table.players[members[0].pid].folded
+        assert room.view(members[0])["banking"]
+        await asyncio.sleep(0.32)  # les 30 s de réserve aussi
         assert room.table.players[members[0].pid].folded
-        assert not members[0].away
+        assert members[0].bank == 0 and not members[0].away
         for _ in range(100):
             if any(m.away for m in members):
                 break
@@ -374,3 +377,14 @@ def test_sit_and_go_ends_when_no_human_is_left():
         room.close()
 
     asyncio.run(run())
+
+
+def test_time_bank_is_only_used_after_the_normal_time():
+    async def scenario(room, members):
+        first = members[0]
+        await asyncio.sleep(0.40)  # 30 s de temps normal, puis 10 s de réserve
+        await room.handle(first, {"type": "action", "action": "fold", "turn_id": room.turn_id})
+        assert 15 < first.bank < 25
+        assert not first.away and first.timeouts == 0
+
+    play(scenario)

@@ -21,6 +21,10 @@ DEAL_TIME_PER_CARD = 0.14  # secondes par carte de joueur
 DEAL_TIME_STREET = 1.4  # secondes pour le flop, le turn ou la river
 BOT_THINK = (0.6, 1.6)  # secondes de réflexion d'un bot, au hasard
 RUNOUT_TIME_PER_CARD = 0.9  # secondes par carte du tableau après un tapis
+# Réserve de temps, comme sur les sites : elle sert quand le temps normal est fini.
+TIME_BANK = 30  # secondes au départ
+TIME_BANK_REFILL = 5  # secondes ajoutées toutes les 10 mains
+TIME_BANK_MAX = 60
 
 # Les réglages que l'hôte peut choisir. La première valeur est celle par défaut.
 SETTINGS = {
@@ -58,6 +62,7 @@ class Member:
         self.socket = None
         self.away = False
         self.timeouts = 0
+        self.bank = TIME_BANK  # réserve de temps, en secondes
 
     @property
     def present(self) -> bool:
@@ -87,6 +92,7 @@ class Room:
         self._timer_key = None
         self._deadline = 0.0
         self._host_timer: asyncio.Task | None = None
+        self._bank = None  # (turn_id, début) quand le joueur puise dans sa réserve
 
     # ---------- Réglages ----------
 
@@ -231,6 +237,7 @@ class Room:
         if kind == "action":
             self._check_turn(message)
             self.table.act(member.pid, message.get("action"), message.get("amount", 0))
+            self._use_bank(member)
             member.timeouts = 0
             member.away = False
         elif kind == "start":
@@ -322,6 +329,16 @@ class Room:
         if self.rising:
             self.table.set_blinds(*LEVELS[self.clock.level()])
         self.table.start_hand()
+        self._bank = None
+        if self.table.hand_no % 10 == 0:
+            for member in self.members.values():
+                member.bank = min(TIME_BANK_MAX, member.bank + TIME_BANK_REFILL)
+
+    def _use_bank(self, member: Member):
+        """Retire de la réserve le temps pris après la fin du temps normal."""
+        if self._bank and self._bank[2] == member.pid:
+            member.bank = max(0, member.bank - (time.monotonic() - self._bank[1]) / self.speed)
+            self._bank = None
 
     def _end(self):
         self.state = "ended"
@@ -343,6 +360,7 @@ class Room:
             self.table.add_player(pid, member.name)
             member.away = False
             member.timeouts = 0
+            member.bank = TIME_BANK
         self.summary = None
         self.next_date = None
         self._timer_key = None
@@ -431,6 +449,8 @@ class Room:
                 status, delay = "away", AWAY_DELAY
             elif member.socket is None:
                 status, delay = "offline", DISCONNECT_GRACE
+            elif self._bank and self._bank[2] == member.pid:
+                status, delay = "bank", member.bank
             else:
                 status, delay = "online", self.turn_time + self._deal_time()
             key = (table.hand_no, self.turn_id, status)
@@ -486,9 +506,16 @@ class Room:
                 await self.update()
                 return
             if member and member.socket and not member.away:
+                if key[-1] == "online" and member.bank >= 1:
+                    # Le temps normal est fini : la réserve prend le relais.
+                    self._bank = (self.turn_id, time.monotonic(), member.pid)
+                    await self.update()
+                    return
                 member.timeouts += 1
                 if member.timeouts >= MAX_TIMEOUTS:
                     member.away = True
+            if member:
+                self._use_bank(member)
             legal = table.legal_actions(table.turn)
             table.act(table.turn, "check" if legal["check"] else "fold")
         elif key[-1] == "end":
@@ -568,6 +595,8 @@ class Room:
             player["place"] = place["place"] if place and self.state == "playing" else None
         votes = self.next_date["votes"] if self.next_date else {}
         remaining = self._deadline - time.monotonic() if self._deadline else 0
+        turn = self.members.get(self.table.turn) if self.table.turn else None
+        banking = bool(self._bank and turn and self._bank[2] == turn.pid)
         return {
             "type": "state",
             "code": self.code,
@@ -579,7 +608,11 @@ class Room:
             "start_stack": self.table.start_stack,
             "turn_time": self.turn_time,
             "turn_id": self.turn_id,
-            "time_left": round(max(0, remaining), 1),
+            "time_left": round(max(0, remaining) / self.speed, 1),
+            # Durée du compte à rebours affiché : le temps normal, ou la réserve.
+            "time_total": round(turn.bank) if banking else self.turn_time,
+            "banking": banking,
+            "bank": int(member.bank),
             "paused": self._paused(),
             "level": self._level_view(),
             "alive": len(self._alive()) if self.sng and self.state == "playing" else None,
