@@ -1,0 +1,245 @@
+"""Tests du serveur : de vrais messages, comme ceux des téléphones."""
+
+import asyncio
+
+import pytest
+from fastapi.testclient import TestClient
+
+from poker import server
+from poker.engine import PokerError
+from poker.room import Room
+
+
+@pytest.fixture
+def client():
+    server.rooms.clear()
+    with TestClient(server.app) as test_client:
+        yield test_client
+
+
+def read_until(ws, wanted):
+    """Lit les messages jusqu'à celui qui remplit la condition."""
+    for _ in range(50):
+        data = ws.receive_json()
+        if wanted(data):
+            return data
+    raise AssertionError("message jamais reçu")
+
+
+def join(ws, code, name):
+    ws.send_json({"code": code, "name": name, "adult": True})
+    token = ws.receive_json()["token"]
+    return token, read_until(ws, lambda d: d["type"] == "state")
+
+
+def test_full_game_rematch_and_reconnection(client):
+    code = client.post("/api/rooms", json={}).json()["code"]
+    with client.websocket_connect("/ws") as a, client.websocket_connect("/ws") as b:
+        _, state = join(a, code, "Ana")
+        assert state["host"] == state["me"]
+        token, _ = join(b, code.lower(), "ana")
+        b.send_json({"type": "start"})
+        assert "hôte" in read_until(b, lambda d: d["type"] == "error")["message"]
+
+        a.send_json({"type": "start"})
+        playing = lambda d: d["type"] == "state" and d["state"] == "playing"  # noqa: E731
+        sa, sb = read_until(a, playing), read_until(b, playing)
+        assert [p["name"] for p in sa["table"]["players"]] == ["Ana", "ana 2"]
+        for state in (sa, sb):
+            for p in state["table"]["players"]:
+                assert (p["cards"] is not None) == (p["pid"] == state["me"])
+
+        # Un clic en retard est refusé.
+        a.send_json({"type": "action", "action": "fold", "turn_id": "0-0"})
+        assert "tard" in read_until(a, lambda d: d["type"] == "error")["message"]
+
+        a.send_json({"type": "end"})
+        a.send_json({"type": "action", "action": "fold", "turn_id": sa["turn_id"]})
+        ended = lambda d: d["type"] == "state" and d["state"] == "ended"  # noqa: E731
+        summary = read_until(a, ended)["summary"]
+        assert [line["net"] for line in summary["ranking"]] == [10, -10]
+
+        a.send_json({"type": "date", "when": "2027-01-08T21:00"})
+        b.send_json({"type": "vote", "yes": True})
+        read_until(a, lambda d: d["type"] == "state" and d["next_date"] and len(d["next_date"]["yes"]) == 2)
+        a.send_json({"type": "rematch"})
+        fresh = read_until(a, playing)
+        assert sum(p["stack"] + p["bet"] for p in fresh["table"]["players"]) == 2000
+
+        # La même personne revient avec son secret : elle retrouve sa place.
+        with client.websocket_connect("/ws") as again:
+            again.send_json({"code": code, "token": token})
+            assert again.receive_json()["token"] == token
+            assert read_until(again, playing)["me"] == sb["me"]
+
+
+def test_refusals(client):
+    code = client.post("/api/rooms", json={}).json()["code"]
+    assert client.post("/api/rooms", json={"stack": 7}).status_code == 400
+    for hello, expected in [
+        ({"code": "XXXXXX", "name": "A", "adult": True}, "fatal"),
+        ({"code": code, "name": "A"}, "fatal"),  # âge non confirmé
+        ({"code": code, "token": "faux"}, "need_name"),
+        ({"code": code, "token": "é", "name": "  ", "adult": True}, "fatal"),
+    ]:
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json(hello)
+            assert ws.receive_json()["type"] == expected
+
+
+def test_bad_messages_do_not_break_the_table(client):
+    code = client.post("/api/rooms", json={}).json()["code"]
+    with client.websocket_connect("/ws") as ws:
+        join(ws, code, "Ana")
+        for text in ["pas du json", "[]", '{"type": "nimporte"}', '{"type": "vote"}', "x" * 3000,
+                     '{"type": "date", "when": 12}', '{"type": "action", "action": {}}']:
+            ws.send_text(text)
+            assert read_until(ws, lambda d: True)["type"] == "error"
+
+
+class FakeSocket:
+    def __init__(self):
+        self.last = None
+
+    async def send_json(self, data):
+        self.last = data
+
+    async def close(self, code=1000):
+        pass
+
+
+def play(scenario):
+    """Crée une table à 3 joueurs avec des délais 100 fois plus courts."""
+
+    async def run():
+        room = Room("ABCDEF", speed=0.01)
+        members = []
+        for name in ["A", "B", "C"]:
+            member = room.join(name)
+            await room.connect(member, FakeSocket())
+            members.append(member)
+        await room.handle(members[0], {"type": "start"})
+        await scenario(room, members)
+        room.close()
+
+    asyncio.run(run())
+
+
+def test_slow_player_is_folded_then_marked_away():
+    async def scenario(room, members):
+        assert room.table.turn == members[0].pid
+        await asyncio.sleep(0.36)  # 30 s de réflexion dépassées
+        assert room.table.players[members[0].pid].folded
+        assert not members[0].away
+        for _ in range(100):
+            if any(m.away for m in members):
+                break
+            await asyncio.sleep(0.05)
+        away = next(m for m in members if m.away)
+        await room.handle(away, {"type": "back"})
+        assert not away.away
+
+    play(scenario)
+
+
+def test_disconnected_player_is_folded_and_host_changes():
+    async def scenario(room, members):
+        await room.disconnect(members[0], members[0].socket)
+        await asyncio.sleep(0.18)
+        assert room.table.players[members[0].pid].folded
+        await asyncio.sleep(0.25)
+        assert room.host == members[1].pid
+
+    play(scenario)
+
+
+def test_reconnecting_does_not_give_more_time():
+    async def scenario(room, members):
+        before = room._deadline
+        await room.connect(members[0], FakeSocket())
+        assert room._deadline <= before
+        await room.disconnect(members[0], members[0].socket)
+        await room.connect(members[0], FakeSocket())
+        assert room._deadline <= before
+
+    play(scenario)
+
+
+def test_player_leaves_during_the_hand():
+    async def scenario(room, members):
+        room.leave(members[0])
+        await room.update()
+        assert room.host == members[1].pid
+        assert len(members[1].socket.last["table"]["players"]) == 2
+        with pytest.raises(PokerError):
+            await room.handle(members[1], {"type": "rematch"})
+
+    play(scenario)
+
+
+# ---------- Bots ----------
+
+
+def test_bots_play_with_one_human():
+    async def run():
+        room = Room("ABCDEF", speed=0.01)
+        host = room.join("Moi")
+        await room.connect(host, FakeSocket())
+        guest = room.join("Ami")
+        await room.connect(guest, FakeSocket())
+        with pytest.raises(PokerError):
+            await room.handle(guest, {"type": "add_bot"})  # seul l'hôte peut
+        await room.handle(host, {"type": "add_bot"})
+        await room.handle(host, {"type": "add_bot"})
+        await room.handle(host, {"type": "remove_bot"})  # le dernier arrivé part
+        room.leave(guest)
+        bots = [m for m in room.members.values() if m.bot]
+        assert [b.name for b in bots] == ["Bot Ada"]
+        players = host.socket.last["table"]["players"]
+        assert [p["bot"] for p in players] == [False, False, True]  # avant le départ de l'ami
+        await room.update()
+        assert [p["online"] for p in host.socket.last["table"]["players"]] == [True, True]
+
+        await room.handle(host, {"type": "start"})
+        # L'humain joue check ou call, le bot joue seul : les mains avancent.
+        for _ in range(400):
+            if room.table.hand_no >= 3:
+                break
+            legal = room.table.legal_actions(host.pid)
+            if legal:
+                action = "check" if legal["check"] else "call"
+                await room.handle(host, {"type": "action", "action": action, "turn_id": room.turn_id})
+            await asyncio.sleep(0.01)
+        assert room.table.hand_no >= 3
+        assert not host.away
+        total = sum(p.stack for p in room.table.players.values()) + room.table.pot
+        recharges = sum(p.recharges for p in room.table.players.values())
+        assert total == 1000 * (2 + recharges)
+
+        # Sans humain présent, les bots ne continuent pas tout seuls.
+        await room.disconnect(host, host.socket)
+        assert room._present_with_chips() == 0
+        with pytest.raises(PokerError):
+            room.remove_bot("inconnu")
+        room.close()
+
+    asyncio.run(run())
+
+
+def test_bot_never_makes_an_illegal_choice():
+    import random
+
+    from poker import bots as strategy
+    from poker.engine import Table
+
+    rng = random.Random(3)
+    table = Table(rng=rng)
+    for pid in "abcdef":
+        table.add_player(pid, pid)
+    for _ in range(300):
+        for p in table.players.values():
+            if p.stack == 0:
+                table.recharge(p.pid)
+        table.start_hand()
+        while table.hand_running:
+            table.act(table.turn, *strategy.choose(table, table.turn, rng))
