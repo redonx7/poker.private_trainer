@@ -198,6 +198,8 @@ function connect(extra = {}) {
       render();
     } else if (data.type === "emote") {
       showEmote(data);
+    } else if (data.type === "advice") {
+      showAdvice(data);
     } else if (data.type === "review_details") {
       showReviewDetails(data);
     } else if (data.type === "error") {
@@ -354,9 +356,24 @@ function showMessage(title, text, button, action) {
 
 let inviteBase = location.origin;
 
-const GAMES = { holdem: "Texas Hold'em", blind_bluff: "Blind Bluff" };
-const BLIND_BLUFF_RULES = "Deux cartes : une que tu es seul à voir, une que tous voient sauf toi. "
-  + "Pas de cartes communes, un seul tour de mise. Une paire bat une carte haute. De 2 à 6 joueurs.";
+const GAMES = { holdem: "Texas Hold'em", blind_bluff: "Blind Bluff", duo: "2 contre 2" };
+const GAME_RULES = {
+  blind_bluff: "Deux cartes : une que tu es seul à voir, une que tous voient sauf toi. "
+    + "Pas de cartes communes, un seul tour de mise. Une paire bat une carte haute. De 2 à 6 joueurs.",
+  duo: "Deux équipes de deux. Tu vois les cartes de ton allié et votre tapis est commun : votre main prend "
+    + "les 5 meilleures cartes parmi vos 4 et le tableau. À chaque main, un seul de vous deux décide, "
+    + "l'autre peut le conseiller. Il faut 4 joueurs.",
+};
+const TEAMS = ["team-a", "team-b"];
+const ADVICE = { fold: "Couche-toi", check: "Checke", call: "Suis", raise: "Relance" };
+const ADVICE_TIME = 6000; // ms d'affichage d'un conseil
+
+const duo = () => state?.settings?.game === "duo";
+// En 2 contre 2, une équipe porte les deux prénoms : « Ana et Léo gagnent ».
+const many = (name) => duo() && name.includes(" et ");
+// « d'Ana », « de Ben » : « de » s'élide devant une voyelle (« d'Yves », mais « de Yann »).
+const ofName = (name) => (/^([aeiouàâäéèêëîïôöûüœ]|y[^aeiouy])/i.test(name) ? `d'${name}` : `de ${name}`);
+const won = (player, winner) => winner.pid === player.pid || Boolean(winner.team && winner.team === player.team);
 
 function settingsText(settings) {
   const blinds = settings.mode === "sng" || settings.rising
@@ -380,7 +397,7 @@ function settingsPanel() {
   return h("section", { class: "stack box" },
     h("h2", {}, "Réglages"),
     choice("Jeu", Object.entries(GAMES), settings.game, pick("game")),
-    settings.game === "blind_bluff" && h("p", { class: "small muted" }, BLIND_BLUFF_RULES),
+    GAME_RULES[settings.game] && h("p", { class: "small muted" }, GAME_RULES[settings.game]),
     choice("Mode", [["free", "Partie libre"], ["sng", "Sit and go"]], settings.mode, pick("mode")),
     h("p", { class: "small muted" }, sng
       ? "Pas de recharge, blinds qui montent : le dernier joueur avec des jetons gagne. Départ quand la table est pleine ou lancé par toi."
@@ -397,11 +414,33 @@ function status(player) {
   return player.pid === state.host ? "Hôte" : "Prêt";
 }
 
+function lobbyList(players, isHost) {
+  return h("ul", { class: "list" }, players.map((p) =>
+    h("li", {},
+      h("span", { class: "who" }, avatar(p), h("span", {}, p.name + (p.pid === state.me ? " (toi)" : ""),
+        p.bot && p.style && h("span", { class: "small muted" }, ` · ${p.style}`))),
+      isHost && p.bot
+        ? h("button", { class: "plain danger small", "aria-label": `Retirer ${p.name}`, onclick: () => send({ type: "remove_bot", pid: p.pid }) }, "Retirer")
+        : h("span", { class: "small muted" }, status(p)))));
+}
+
+// 2 contre 2 : les deux équipes, et de quoi changer de camp.
+function lobbyTeams(isHost) {
+  return [
+    h("div", { class: "teams" }, TEAMS.map((team, index) =>
+      h("div", { class: `team-box ${team}` },
+        h("h3", {}, `Équipe ${index + 1}`),
+        lobbyList(state.table.players.filter((p) => p.team === team), isHost)))),
+    !state.spectator && h("button", { onclick: () => send({ type: "team" }) }, "Changer d'équipe"),
+  ];
+}
+
 function showLobby() {
   const url = `${inviteBase}/t/${state.code}`;
   const isHost = state.me === state.host;
   const ready = state.table.players.filter((p) => p.online).length;
   const sng = state.settings.mode === "sng";
+  const missing = duo() && state.table.players.length < state.max_players;
   app.replaceChildren(h("div", { class: "page" },
     h("header", { class: "stack" },
       h("h1", {}, "Invite tes amis"),
@@ -409,21 +448,16 @@ function showLobby() {
       h("p", { class: "link small muted" }, url),
       h("button", { onclick: () => share("Rejoins ma table de poker :", url) }, "Partager le lien")),
     h("section", {},
-      h("h2", {}, `${plural(state.table.players.length, "joueur")}${sng ? ` sur ${state.max_players}` : ""}`),
-      h("ul", { class: "list" }, state.table.players.map((p) =>
-        h("li", {},
-          h("span", { class: "who" }, avatar(p), h("span", {}, p.name + (p.pid === state.me ? " (toi)" : ""),
-            p.bot && p.style && h("span", { class: "small muted" }, ` · ${p.style}`))),
-          isHost && p.bot
-            ? h("button", { class: "plain danger small", "aria-label": `Retirer ${p.name}`, onclick: () => send({ type: "remove_bot", pid: p.pid }) }, "Retirer")
-            : h("span", { class: "small muted" }, status(p))))),
+      h("h2", {}, `${plural(state.table.players.length, "joueur")}${sng || duo() ? ` sur ${state.max_players}` : ""}`),
+      duo() ? lobbyTeams(isHost) : lobbyList(state.table.players, isHost),
       isHost && state.table.players.length < state.max_players && h("button", { onclick: () => send({ type: "add_bot" }) }, "Ajouter un bot")),
     isHost ? settingsPanel() : h("p", { class: "small muted" }, `${sng ? "Sit and go" : "Partie libre"} : ${settingsText(state.settings)}`),
     state.spectator && [
       h("p", { class: "muted" }, state.can_sit ? "Une place s'est libérée." : "La table est complète : tu regardes en attendant une place."),
       h("button", { class: "main", disabled: !state.can_sit, onclick: () => send({ type: "sit" }) }, "S'asseoir")],
     !state.spectator && (isHost
-      ? h("button", { class: "main", disabled: ready < 2, onclick: () => send({ type: "start" }) }, ready < 2 ? "Il manque un joueur" : sng ? "Lancer le sit and go" : "Commencer la partie")
+      ? h("button", { class: "main", disabled: ready < 2 || missing, onclick: () => send({ type: "start" }) },
+        missing ? "Il faut 4 joueurs : ajoute des bots" : ready < 2 ? "Il manque un joueur" : sng ? "Lancer le sit and go" : "Commencer la partie")
       : h("p", { class: "muted" }, "L'hôte va lancer la partie.")),
     h("button", { class: "plain danger", onclick: leave }, "Quitter la table")));
 }
@@ -524,7 +558,9 @@ function scheduleDeals(table) {
       if (value && !deals.has(key)) faceUp.add(key);
     });
   }
-  queue([0, 1].flatMap((i) => order.map((p) => cardKey(table.hand_no, p.pid, i))), DEAL_GAP);
+  const count = (p) => p.cards?.length || 2;
+  const rounds = [...Array(Math.max(2, ...order.map(count))).keys()];
+  queue(rounds.flatMap((i) => order.filter((p) => i < count(p)).map((p) => cardKey(table.hand_no, p.pid, i))), DEAL_GAP);
 
   // À l'abattage, les cartes des adversaires se retournent. Après un tapis,
   // elles se retournent avant le reste du tableau, puis il sort lentement.
@@ -684,13 +720,13 @@ function payWinners(table, instant) {
     fly(winner.amount, pot, to, index * 160);
     floatGain(winner.amount, to, index * 160 + 350);
   });
-  if (table.result.winners.some((w) => w.pid === state.me)) sounds.win();
+  if (table.result.winners.some((w) => w.pid === state.me || (w.team && w.team === state.team))) sounds.win();
   else sounds.chips(0.1);
 }
 
 // ---------- Réactions ----------
 
-const bubbles = new Map(); // pid -> { emote, at } : la dernière réaction de chaque joueur
+const bubbles = new Map(); // pid -> { emote ou text, at } : la dernière réaction ou le dernier conseil
 let emoteMenu = false;
 let emoteReadyAt = 0;
 
@@ -699,12 +735,66 @@ function bubble(pid) {
   const shown = bubbles.get(pid);
   if (!shown) return null;
   const age = Date.now() - shown.at;
-  if (age >= EMOTE_TIME) {
+  if (age >= (shown.text ? ADVICE_TIME : EMOTE_TIME)) {
     bubbles.delete(pid);
     return null;
   }
+  if (shown.text) return h("span", { class: "bubble text", style: `animation-delay:-${age}ms` }, shown.text);
   const [glyph, label] = EMOTES[shown.emote];
   return h("span", { class: "bubble", role: "img", "aria-label": label, style: `animation-delay:-${age}ms` }, glyph);
+}
+
+// ---------- Conseils entre alliés (2 contre 2) ----------
+
+let advice = null; // le dernier conseil reçu : { pid, name, text, turn }
+let adviceSent = null; // le tour pour lequel ton conseil est parti
+
+function adviceText({ advice: kind, amount }) {
+  return kind === "raise" && amount ? `${ADVICE.raise} à ${chips(amount)}` : ADVICE[kind] ?? kind;
+}
+
+// Le conseil de l'allié, au-dessus des boutons de celui qui décide.
+function allyTip() {
+  if (!advice || advice.turn !== state.turn_id || advice.pid === state.me) return null;
+  return h("p", { class: "ally-tip" }, `Conseil ${ofName(advice.name)} : `, h("b", {}, advice.text));
+}
+
+function showAdvice(data) {
+  if (!state || !ADVICE[data.advice]) return;
+  const name = state.table.players.find((p) => p.pid === data.pid)?.name ?? "ton allié";
+  advice = { pid: data.pid, name, text: adviceText(data), turn: data.turn_id };
+  bubbles.set(data.pid, { text: advice.text, at: Date.now() });
+  sounds.emote();
+  // Sans tout réafficher : un clic en cours ne doit pas se perdre.
+  const avatarBox = document.querySelector(`[data-player="${data.pid}"] .avatar`);
+  if (avatarBox) {
+    avatarBox.querySelector(".bubble")?.remove();
+    avatarBox.append(bubble(data.pid));
+  }
+  const panel = document.querySelector(".controls");
+  const tip = allyTip();
+  if (panel && tip && state.table.turn === state.me) {
+    panel.querySelector(".ally-tip")?.remove();
+    panel.prepend(tip);
+  }
+}
+
+function sendAdvice(kind) {
+  adviceSent = state.turn_id;
+  send({ type: "advice", advice: kind });
+  render();
+}
+
+// L'allié qui ne décide pas : il regarde et conseille.
+function advicePanel(turnPlayer) {
+  const sent = adviceSent === state.turn_id;
+  return [
+    h("p", { class: "wait small muted" }, sent
+      ? `Conseil envoyé à ${turnPlayer.name}.`
+      : `${turnPlayer.name} décide pour votre équipe. Ton conseil :`),
+    h("div", { class: "pre" }, state.table.advice.map((kind) =>
+      h("button", { disabled: sent, onclick: () => sendAdvice(kind) }, ADVICE[kind]))),
+  ];
 }
 
 function showEmote({ pid, emote }) {
@@ -800,7 +890,7 @@ function stackText(player) {
   let stack = player.stack;
   if (state.table.phase === "showdown" && settling) {
     // Le gain n'apparaît qu'une fois toutes les cartes posées.
-    stack -= state.table.result.winners.find((w) => w.pid === player.pid)?.amount ?? 0;
+    stack -= state.table.result.winners.find((w) => won(player, w))?.amount ?? 0;
   }
   if (player.all_in || (settling && stack === 0 && player.in_hand && !player.folded)) return "All-in";
   return chips(stack);
@@ -813,12 +903,14 @@ function playerTag(player) {
   if (player.place) return `Éliminé · ${ordinal(player.place)}`;
   if (!player.in_hand) return player.stack ? "Prochaine main" : "Sans jetons";
   if (state.table.turn === player.pid && state.banking) return "Réserve de temps";
+  // 2 contre 2 : on voit qui décide pour chaque équipe, et qui conseille.
+  if (player.team && !player.folded) return player.lead ? player.last || "Décide" : "Conseille";
   return player.last;
 }
 
 function tagClass(player) {
   if (showResult()) {
-    if (state.table.result.winners.some((w) => w.pid === player.pid)) return "win";
+    if (state.table.result.winners.some((w) => won(player, w))) return "win";
     if (state.table.result.hands[player.pid]) return "shown";
   }
   if (!player.online || player.away) return "warn";
@@ -828,11 +920,13 @@ function tagClass(player) {
 }
 
 function seatClass(player) {
-  const won = showResult() && state.table.result.winners.some((w) => w.pid === player.pid);
+  const winner = showResult() && state.table.result.winners.some((w) => won(player, w));
   return [
     state.table.turn === player.pid && "turn",
-    won && "winner",
+    winner && "winner",
     (player.folded || !player.in_hand) && "out",
+    player.team,
+    player.team && player.team === state.team && player.pid !== state.me && "ally",
   ].filter(Boolean).join(" ");
 }
 
@@ -897,7 +991,7 @@ function centerMessage() {
   if (state.paused && !settling) return h("p", { class: "message" }, "Pause : il faut 2 joueurs présents avec des jetons.");
   if (phase !== "showdown" || settling) return null;
   return h("p", { class: "message" }, result.winners.map((w, index) =>
-    [index > 0 && h("br"), h("b", {}, w.name), ` gagne ${chips(w.amount)}`, w.hand && ` · ${w.hand.toLowerCase()}`]));
+    [index > 0 && h("br"), h("b", {}, w.name), ` ${many(w.name) ? "gagnent" : "gagne"} ${chips(w.amount)}`, w.hand && ` · ${w.hand.toLowerCase()}`]));
 }
 
 // À l'abattage, les 5 cartes gagnantes ressortent et les autres s'effacent.
@@ -1016,9 +1110,15 @@ function controls(me) {
       return [h("p", { class: "wait muted" }, "Tu n'as plus de jetons."),
         h("button", { class: "main", onclick: () => send({ type: "recharge" }) }, `Reprendre ${number(state.fresh_stack)} jetons gratuits`)];
     }
-    if (turnPlayer && me.in_hand && !me.folded && me.stack > 0) return preActions(me, turnPlayer);
+    if (table.advice?.length && turnPlayer) return advicePanel(turnPlayer);
+    const deciding = !me.team || me.lead; // en 2 contre 2, seul celui qui décide prépare son action
+    if (turnPlayer && me.in_hand && !me.folded && me.stack > 0 && deciding) return preActions(me, turnPlayer);
     let text = "La prochaine main arrive.";
     if (turnPlayer) text = `${turnPlayer.name} réfléchit.`;
+    if (turnPlayer && !deciding && me.in_hand && !me.folded) {
+      const lead = table.players.find((p) => p.team === me.team && p.lead);
+      if (lead) text += ` ${lead.name} décide pour votre équipe cette main.`;
+    }
     else if (state.paused) text = "La partie reprendra dès qu'un autre joueur revient.";
     return h("p", { class: "wait muted" }, text);
   }
@@ -1093,6 +1193,7 @@ function presets(table, me, legal) {
 
 function actionPanel(me, legal) {
   const { table } = state;
+  const tip = allyTip();
   const buttons = [
     h("button", { id: "fold", class: "danger", onclick: () => act("fold") }, "Fold"),
     legal.check
@@ -1104,7 +1205,7 @@ function actionPanel(me, legal) {
     if (settling) parts.flat(Infinity).forEach((part) => part?.querySelectorAll?.("button, input").forEach((b) => (b.disabled = true)));
     return parts;
   };
-  if (!legal.raise) return finish([h("div", { class: "buttons" }, buttons)]);
+  if (!legal.raise) return finish([tip, h("div", { class: "buttons" }, buttons)]);
 
   const { min, max } = legal.raise;
   if (raise.turn !== state.turn_id) raise = { turn: state.turn_id, amount: min };
@@ -1140,6 +1241,7 @@ function actionPanel(me, legal) {
   const step = (direction) => setAmount(clamp(raise.amount + direction * table.blinds[1]));
   setAmount(raise.amount);
   return finish([
+    tip,
     min < max && h("div", { class: "presets" }, presetButtons),
     min < max && h("div", { class: "amount-row" },
       h("button", { class: "step", "aria-label": "Diminuer la mise", onclick: () => step(-1) }, "−"),
@@ -1181,7 +1283,8 @@ function historyHand(entry) {
   const hidden = current && settling;
   const name = (pid) => entry.players[pid]?.name ?? "?";
   const mini = (cards) => h("span", { class: "minis" }, cards.map((c) => card(c, "mini")));
-  const mine = entry.players[state.me]?.cards;
+  const mine = entry.players[state.me]?.cards ?? (state.team && entry.players[state.team]?.cards);
+  const self = (pid) => pid === state.me || (state.team && pid === state.team);
 
   const streets = [];
   for (const action of entry.actions) {
@@ -1196,22 +1299,22 @@ function historyHand(entry) {
       entry.running && h("span", { class: "small live" }, "en cours"),
       result && h("span", { class: "small muted" }, `Pot ${chips(result.pot)}`)),
     h("div", { class: "hand-cards" },
-      mine && h("span", { class: "small muted" }, "Tes cartes ", mini(mine)),
+      mine && h("span", { class: "small muted" }, state.team ? "Vos cartes " : "Tes cartes ", mini(mine)),
       board.length > 0 && h("span", { class: "small muted" }, "Tableau ", mini(board))),
     streets.map(({ street, actions }) => {
       const [from, to] = STREET_CARDS[street];
       return h("section", { class: "street" },
         h("h4", {}, STREETS[street], to > from && board.length >= to && mini(board.slice(from, to))),
-        h("ol", {}, actions.map((a) => h("li", { class: a.player === state.me ? "self" : "" },
+        h("ol", {}, actions.map((a) => h("li", { class: self(a.player) ? "self" : "" },
           h("b", {}, name(a.player)), " ", actionText(a)))));
     }),
     result && h("section", { class: "street" },
       result.showdown && h("h4", {}, "Abattage"),
       h("ol", {},
         Object.entries(result.hands).map(([pid, hand]) => h("li", {},
-          h("b", {}, name(pid)), " montre ", mini(entry.players[pid]?.cards || []), ` ${hand.toLowerCase()}`)),
+          h("b", {}, name(pid)), many(name(pid)) ? " montrent " : " montre ", mini(entry.players[pid]?.cards || []), ` ${hand.toLowerCase()}`)),
         result.winners.map((w) => h("li", { class: "won" },
-          h("b", {}, w.name), ` gagne ${chips(w.amount)}`, w.hand && ` (${w.hand.toLowerCase()})`)))));
+          h("b", {}, w.name), ` ${many(w.name) ? "gagnent" : "gagne"} ${chips(w.amount)}`, w.hand && ` (${w.hand.toLowerCase()})`)))));
 }
 
 function fillHistory() {
@@ -1758,12 +1861,12 @@ let dateDraft = "";
 function rankingTable(summary) {
   if (summary.mode === "sng") {
     return h("table", { class: "ranking" },
-      h("thead", {}, h("tr", {}, h("th", {}, "Place"), h("th", {}, "Joueur"), h("th", {}, "Pots gagnés"), h("th", {}, "Éliminés"))),
+      h("thead", {}, h("tr", {}, h("th", {}, "Place"), h("th", {}, duo() ? "Équipe" : "Joueur"), h("th", {}, "Pots gagnés"), h("th", {}, "Éliminés"))),
       h("tbody", {}, summary.ranking.map((line) => h("tr", { class: line.place === 1 ? "up" : "" },
         h("td", {}, ordinal(line.place)), h("td", {}, line.name), h("td", {}, line.wins), h("td", {}, line.knockouts)))));
   }
   return h("table", { class: "ranking" },
-    h("thead", {}, h("tr", {}, h("th", {}, "Joueur"), h("th", {}, "Pots gagnés"), h("th", {}, "Éliminés"), h("th", {}, "Bilan"))),
+    h("thead", {}, h("tr", {}, h("th", {}, duo() ? "Équipe" : "Joueur"), h("th", {}, "Pots gagnés"), h("th", {}, "Éliminés"), h("th", {}, "Bilan"))),
     h("tbody", {}, summary.ranking.map((line) => h("tr", {},
       h("td", {}, line.name, line.left && h("span", { class: "small muted" }, " (parti)")),
       h("td", {}, line.wins), h("td", {}, line.knockouts),
@@ -1781,14 +1884,16 @@ function showSummary() {
     return;
   }
   const sng = summary.mode === "sng";
-  const myName = state.table.players.find((p) => p.pid === state.me)?.name;
+  const myself = state.table.players.find((p) => p.pid === state.me);
+  const myName = myself?.team_name ?? myself?.name;
   const mine = summary.ranking.find((line) => line.name === myName);
   const winner = summary.ranking[0];
   let headline = `${plural(summary.hands, "main jouée").replace("main jouées", "mains jouées")} avec des jetons fictifs.`;
   if (sng && winner) {
+    const finish = !mine ? "" : duo() ? ` Votre équipe termine ${ordinal(mine.place)}.` : ` Tu termines ${ordinal(mine.place)}.`;
     headline = winner === mine
-      ? "Tu remportes le sit and go. Bravo !"
-      : `${winner.name} remporte le sit and go.${mine ? ` Tu termines ${ordinal(mine.place)}.` : ""}`;
+      ? (duo() ? "Votre équipe remporte le sit and go. Bravo !" : "Tu remportes le sit and go. Bravo !")
+      : `${winner.name} ${many(winner.name) ? "remportent" : "remporte"} le sit and go.${finish}`;
   }
   app.replaceChildren(h("div", { class: "page summary" },
     h("header", { class: "stack" },

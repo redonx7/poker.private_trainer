@@ -10,7 +10,8 @@ from datetime import datetime
 
 from . import bots, review
 from .blindbluff import BlindBluffTable
-from .engine import MAX_PLAYERS, PokerError, Table
+from .duo import TEAM_LABELS, TEAMS, DuoTable, team_name
+from .engine import PokerError, Table
 from .structure import LEVELS, BlindClock
 
 # Sans 0/O, 1/I/L pour que le code soit facile à lire et à dicter.
@@ -32,10 +33,15 @@ MAX_SPECTATORS = 20
 # Les réactions possibles : une liste fermée, donc rien à modérer.
 EMOTES = ("clap", "laugh", "wow", "ouch", "fire", "think", "cool", "luck")
 EMOTE_GAP = 3  # secondes entre deux réactions d'un même joueur
+# 2 contre 2 : les conseils possibles pour l'allié qui décide.
+ADVICE = ("fold", "check", "call", "raise")
+ADVICE_GAP = 2  # secondes entre deux conseils d'un même allié
+
+GAMES = {"holdem": Table, "blind_bluff": BlindBluffTable, "duo": DuoTable}
 
 # Les réglages que l'hôte peut choisir. La première valeur est celle par défaut.
 SETTINGS = {
-    "game": ("holdem", "blind_bluff"),  # Texas Hold'em ou Blind Bluff
+    "game": tuple(GAMES),  # Texas Hold'em, Blind Bluff ou 2 contre 2
     "mode": ("free", "sng"),  # partie libre ou sit and go
     "stack": (1000, 1500, 2000, 5000),  # jetons de départ
     "turn_time": (30, 20, 60),  # secondes par tour
@@ -59,6 +65,12 @@ def clean_name(name) -> str:
             continue  # un seul signe ajouté par lettre
         kept.append(char)
     return " ".join("".join(kept).split())[:14]
+
+
+def capacity(game: str) -> int:
+    """Le nombre de personnes qui peuvent s'asseoir pour ce jeu."""
+    table = GAMES[game]
+    return table.MAX_SEATS * table.TEAM_SIZE
 
 
 def check_settings(changes: dict, current: dict | None = None) -> dict:
@@ -86,6 +98,8 @@ class Member:
         self.timeouts = 0
         self.bank = TIME_BANK  # réserve de temps, en secondes
         self.last_emote = -EMOTE_GAP
+        self.last_advice = -ADVICE_GAP
+        self.since = -1  # 2 contre 2 : la main en cours à son arrivée (-1 : arrivé entre deux mains)
 
     @property
     def present(self) -> bool:
@@ -101,6 +115,8 @@ class Room:
         self.code = code
         self.speed = speed  # les tests accélèrent les délais
         self.settings = check_settings(settings or {})
+        # 2 contre 2 : équipe -> pids de ses membres, dans l'ordre des places
+        self.teams: dict[str, list[str]] = {team: [] for team in TEAMS} if self.duo else {}
         self.table = self._new_table()
         self.clock = self._new_clock()
         self.places = {}  # sit and go : pid -> place et bilan des joueurs éliminés
@@ -119,6 +135,8 @@ class Room:
         self._bank = None  # (turn_id, début) quand le joueur puise dans sa réserve
         self.reviews: dict[str, dict] = {}  # pid -> review de la partie terminée
         self._review_task: asyncio.Task | None = None
+        self._advice_task: asyncio.Task | None = None  # le conseil d'un bot allié
+        self._advice_key = None
 
     # ---------- Réglages ----------
 
@@ -136,16 +154,36 @@ class Room:
         return self.settings["turn_time"]
 
     @property
-    def blind_bluff(self) -> bool:
-        return self.settings["game"] == "blind_bluff"
+    def duo(self) -> bool:
+        return self.settings["game"] == "duo"
 
     @property
     def max_players(self) -> int:
-        return self.table.MAX_SEATS
+        return capacity(self.settings["game"])
 
     def _new_table(self) -> Table:
-        game = BlindBluffTable if self.blind_bluff else Table
-        return game(start_stack=self.settings["stack"])
+        table = GAMES[self.settings["game"]](start_stack=self.settings["stack"])
+        if self.duo:
+            for team in TEAMS:
+                table.add_player(team, TEAM_LABELS[team])
+        return table
+
+    def _reseat(self):
+        """Assied les membres à une table neuve, en gardant les équipes quand c'est possible."""
+        if not self.duo:
+            self.teams = {}
+            for pid, member in self.members.items():
+                self.table.add_player(pid, member.name)
+            return
+        old = self.teams
+        self.teams = {team: [pid for pid in old.get(team, []) if pid in self.members] for team in TEAMS}
+        for member in self.members.values():
+            member.since = -1  # nouvelle table : les numéros de main repartent de zéro
+        for pid in self.members:
+            if self._team_of(pid) is None:
+                self.teams[self._free_team()].append(pid)
+        for team in TEAMS:
+            self._name_team(team)
 
     def _new_clock(self) -> BlindClock:
         return BlindClock(self.settings["level_time"] * 60 * self.speed)
@@ -154,16 +192,17 @@ class Room:
         if self.state == "playing":
             raise PokerError("Les réglages se changent avant la partie.")
         settings = check_settings(changes, self.settings)
-        seats = BlindBluffTable.MAX_SEATS if settings["game"] == "blind_bluff" else MAX_PLAYERS
+        seats = capacity(settings["game"])
         if len(self.members) > seats:
             raise PokerError(f"Ce jeu se joue à {seats} au plus : retire des joueurs d'abord.")
         new_game = settings["game"] != self.settings["game"]
+        if new_game and self.state != "lobby":
+            raise PokerError("Le jeu se choisit dans le salon.")  # la table et les équipes en dépendent
         self.settings = settings
         if self.state == "lobby":
             if new_game:
                 self.table = self._new_table()
-                for member in self.members.values():
-                    self.table.add_player(member.pid, member.name)
+                self._reseat()
             stack = self.settings["stack"]
             self.table.start_stack = stack
             for player in self.table.players.values():
@@ -175,6 +214,126 @@ class Room:
             return self.settings["stack"]
         big = LEVELS[self.clock.level()][1]
         return self.settings["stack"] * big // LEVELS[0][1]
+
+    # ---------- Équipes du 2 contre 2 ----------
+
+    def _team_of(self, pid: str) -> str | None:
+        return next((team for team, pids in self.teams.items() if pid in pids), None)
+
+    def _free_team(self) -> str:
+        """L'équipe qui a le moins de membres, la première en cas d'égalité."""
+        return min(TEAMS, key=lambda team: len(self.teams[team]))
+
+    def _name_team(self, team: str):
+        player = self.table.players.get(team)
+        if player:
+            player.name = team_name([self.members[pid].name for pid in self.teams[team]], team)
+
+    def _player_pid(self, member: Member) -> str | None:
+        """Le joueur du moteur derrière ce membre : lui-même, ou son équipe."""
+        return self._team_of(member.pid) if self.duo else member.pid
+
+    def _members_of(self, player_pid: str) -> list[Member]:
+        """Les personnes derrière un joueur du moteur : une seule, ou une équipe."""
+        if self.duo:
+            return [self.members[pid] for pid in self.teams.get(player_pid, [])]
+        member = self.members.get(player_pid)
+        return [member] if member else []
+
+    def _captain(self, team: str) -> Member | None:
+        """L'allié qui décide pour l'équipe pendant cette main.
+
+        Entre deux humains présents, la décision passe de l'un à l'autre à
+        chaque main. Un bot ne décide que si aucun humain de son équipe n'est là.
+        Arrivé pendant la main, on attend la suivante pour décider.
+        """
+        running = self.table.hand_running
+        people = [m for m in self._members_of(team) if not (running and m.since == self.table.hand_no)]
+        pool = [m for m in people if m.human_here] or [m for m in people if m.bot] or people
+        return pool[self.table.hand_no % len(pool)] if pool else None
+
+    def _turn_member(self) -> Member | None:
+        """Celui qui doit jouer maintenant."""
+        turn = self.table.turn if self.table.hand_running else None
+        if turn is None:
+            return None
+        return self._captain(turn) if self.duo else self.members.get(turn)
+
+    def _acting(self, member: Member) -> str:
+        """Le joueur du moteur pour qui ce membre joue. En 2 contre 2, seul le capitaine joue."""
+        if not self.duo:
+            return member.pid
+        team = self._team_of(member.pid)
+        if self.table.turn == team and self._captain(team) is not member:
+            raise PokerError("C'est ton allié qui décide pour l'équipe cette main.")
+        return team
+
+    def _switch_team(self, member: Member):
+        """Passe dans l'autre équipe, à la place d'un bot si elle est complète."""
+        if not self.duo or self.state != "lobby":
+            raise PokerError("Les équipes se choisissent dans le salon du 2 contre 2.")
+        mine = self._team_of(member.pid)
+        other = next(team for team in TEAMS if team != mine)
+        if len(self.teams[other]) >= DuoTable.TEAM_SIZE:
+            bot = next((pid for pid in self.teams[other] if self.members[pid].bot), None)
+            if bot is None:
+                raise PokerError("L'autre équipe est complète.")
+            self.teams[other].remove(bot)
+            self.teams[mine].append(bot)
+        self.teams[mine].remove(member.pid)
+        self.teams[other].append(member.pid)
+        self._name_team(mine)
+        self._name_team(other)
+
+    def _advice_options(self, team: str) -> list[str]:
+        """Les conseils qui ont un sens pour l'équipe dont c'est le tour."""
+        legal = self.table.legal_actions(team)
+        if not legal:
+            return []
+        options = ["check"] if legal["check"] else ["fold", "call"]
+        return options + (["raise"] if "raise" in legal else [])
+
+    async def _advise(self, member: Member, advice):
+        team = self._team_of(member.pid) if self.duo else None
+        if team is None or self.state != "playing" or self.table.turn != team:
+            raise PokerError("Tu peux conseiller ton allié quand c'est le tour de ton équipe.")
+        if self._captain(team) is member:
+            raise PokerError("C'est toi qui décides cette main.")
+        if advice not in self._advice_options(team):
+            raise PokerError("Ce conseil n'existe pas.")
+        now = time.monotonic()
+        if now - member.last_advice < ADVICE_GAP * self.speed:
+            raise PokerError("Un conseil à la fois.")
+        member.last_advice = now
+        await self._send_advice(member, team, advice)
+
+    async def _send_advice(self, member: Member, team: str, advice: str, amount: int = 0):
+        """Le conseil part seulement vers l'équipe : les adversaires ne le voient pas."""
+        event = {"type": "advice", "pid": member.pid, "advice": advice, "amount": amount, "turn_id": self.turn_id}
+        await asyncio.gather(*(self.send(m, event) for m in self._members_of(team) if m.socket))
+
+    def _schedule_advice(self):
+        """Quand un humain décide et que son allié est un bot, le bot donne son avis."""
+        if not self.duo or self.state != "playing" or not self.table.hand_running:
+            return
+        team = self.table.turn
+        captain = self._captain(team)
+        helper = next((m for m in self._members_of(team) if m.bot and m is not captain), None)
+        if captain is None or captain.bot or helper is None or self._advice_key == self.turn_id:
+            return
+        self._advice_key = self.turn_id
+        delay = (random.uniform(*BOT_THINK) + self._deal_time()) * self.speed
+        self._advice_task = asyncio.create_task(self._bot_advice(helper, team, self.turn_id, delay))
+
+    async def _bot_advice(self, helper: Member, team: str, key: str, delay: float):
+        await asyncio.sleep(delay)
+        if self.turn_id != key or self.table.turn != team or not self.table.hand_running:
+            return
+        try:
+            action, amount = bots.choose(self.table, team, name=helper.name)
+            await self._send_advice(helper, team, action, amount)
+        except Exception:
+            logging.exception("Le bot allié de la table %s n'a pas su conseiller", self.code)
 
     # ---------- Arrivées et départs ----------
 
@@ -203,11 +362,19 @@ class Room:
         return full or (self.sng and self.state == "playing")
 
     def _seat(self, member: Member):
-        player = self.table.add_player(member.pid, member.name)
-        if self.state == "playing" and self.rising:
-            player.stack = player.received = self._fresh_stack()
+        if self.duo:
+            # Une équipe garde son tapis : le nouveau venu le partage.
+            team = self._free_team()
+            self.members[member.pid] = member
+            self.teams[team].append(member.pid)
+            member.since = self.table.hand_no if self.table.hand_running else -1
+            self._name_team(team)
+        else:
+            player = self.table.add_player(member.pid, member.name)
+            if self.state == "playing" and self.rising:
+                player.stack = player.received = self._fresh_stack()
+            self.members[member.pid] = member
         member.spectator = False
-        self.members[member.pid] = member
         if self.host is None and not member.bot:
             self.host = member.pid
 
@@ -305,14 +472,24 @@ class Room:
             if not self._sockets():
                 self.empty_since = time.monotonic()
             return
-        if self.sng and self.state == "playing" and member.pid not in self.places:
+        pid = self._player_pid(member)
+        last = len(self._members_of(pid)) == 1  # le dernier de son équipe (toujours, hors 2 contre 2)
+        abandon = self.sng and self.state == "playing" and last
+        if abandon and pid not in self.places:
             # Quitter un sit and go, c'est abandonner : on prend la place actuelle.
-            player = self.table.players[member.pid]
+            player = self.table.players[pid]
             if player.stack > 0 or (self.table.hand_running and player.live):
-                others = [p for p in self._alive() if p.pid != member.pid]
+                others = [p for p in self._alive() if p.pid != pid]
                 self._place(player, len(others) + 1)
         del self.members[member.pid]
-        self.table.remove_player(member.pid)
+        if not self.duo:
+            self.table.remove_player(member.pid)
+        else:
+            # Hors sit and go, l'équipe vide garde sa place et son tapis pour un nouveau venu.
+            self.teams[pid].remove(member.pid)
+            self._name_team(pid)
+            if abandon:
+                self.table.remove_player(pid)
         if self.next_date:
             self.next_date["votes"].pop(member.pid, None)
         if self.host == member.pid:
@@ -336,9 +513,12 @@ class Room:
         if kind == "review_details":
             await self._send_review_details(member)
             return
+        if kind == "advice":
+            await self._advise(member, message.get("advice"))
+            return
         if kind == "action":
             self._check_turn(message)
-            self.table.act(member.pid, message.get("action"), message.get("amount", 0))
+            self.table.act(self._acting(member), message.get("action"), message.get("amount", 0))
             self._use_bank(member)
             member.timeouts = 0
             member.away = False
@@ -358,12 +538,14 @@ class Room:
         elif kind == "remove_bot":
             self._host_only(member)
             self.remove_bot(message.get("pid"))
+        elif kind == "team":
+            self._switch_team(member)
         elif kind == "recharge":
             if self.state != "playing":
                 raise PokerError("La partie n'est pas en cours.")
             if self.sng:
                 raise PokerError("Pas de recharge en sit and go.")
-            self.table.recharge(member.pid, self._fresh_stack())
+            self.table.recharge(self._player_pid(member), self._fresh_stack())
         elif kind == "back":
             member.away = False
             member.timeouts = 0
@@ -439,11 +621,13 @@ class Room:
             return 0
         return sum(
             1
-            for pid, member in self.members.items()
-            if member.present and self.table.players[pid].stack > 0
+            for pid, player in self.table.players.items()
+            if player.stack > 0 and any(m.present for m in self._members_of(pid))
         )
 
     def _start_playing(self):
+        if self.duo and len(self.members) < self.max_players:
+            raise PokerError("Il faut 4 joueurs pour le 2 contre 2 : ajoute des bots.")
         if self._present_with_chips() < 2:
             raise PokerError("Il faut au moins 2 joueurs connectés.")
         self.state = "playing"
@@ -488,7 +672,7 @@ class Room:
         if self._review_task:
             self._review_task.cancel()
             self._review_task = None
-        if self.blind_bluff:
+        if self.settings["game"] != "holdem":
             return  # la review ne note que le Texas Hold'em
         try:
             loop = asyncio.get_running_loop()
@@ -519,11 +703,13 @@ class Room:
         # Les absents perdent leur place, sinon ils paieraient des blinds.
         for pid in [pid for pid, m in self.members.items() if m.socket is None and not m.bot]:
             del self.members[pid]
-        for pid, member in self.members.items():
-            self.table.add_player(pid, member.name)
+        self._reseat()
+        for member in self.members.values():
             member.away = False
             member.timeouts = 0
             member.bank = TIME_BANK
+        while self.duo and len(self.members) < self.max_players:
+            self.add_bot()  # 2 contre 2 : un bot remplace celui qui est parti
         self.summary = None
         self.next_date = None
         self._timer_key = None
@@ -581,7 +767,7 @@ class Room:
         if not self.sng:
             return False
         alive = self._alive()
-        humans = [p for p in alive if p.pid in self.members and not self.members[p.pid].bot]
+        humans = [p for p in alive if any(not m.bot for m in self._members_of(p.pid))]
         return len(alive) <= 1 or not humans
 
     def _standings(self) -> list[dict]:
@@ -609,7 +795,7 @@ class Room:
         if self.state != "playing":
             key, delay = None, None
         elif table.hand_running:
-            member = self.members.get(table.turn)
+            member = self._turn_member()
             if member is not None and member.bot:
                 status, delay = "bot", random.uniform(*BOT_THINK) + self._deal_time()
             elif member is None or member.away:
@@ -620,7 +806,8 @@ class Room:
                 status, delay = "bank", member.bank
             else:
                 status, delay = "online", self.turn_time + self._deal_time()
-            key = (table.hand_no, self.turn_id, status)
+            # Le statut reste en dernier : _run_timer le lit là.
+            key = (table.hand_no, self.turn_id, member and member.pid, status)
         elif self.ending or self._decided():
             # La dernière main reste affichée un moment avant le résumé.
             key, delay = (table.hand_no, "end"), self._result_delay()
@@ -652,7 +839,7 @@ class Room:
         actions = table.records[-1]["actions"] if table.records else []
         if not actions or actions[-1]["action"] in ("small_blind", "big_blind", "ante"):
             dealt = sum(1 for p in table.players.values() if p.in_hand)
-            return 0.5 + 2 * dealt * DEAL_TIME_PER_CARD
+            return 0.5 + table.HOLE_CARDS * dealt * DEAL_TIME_PER_CARD
         if actions[-1]["street"] != table.phase:
             return DEAL_TIME_STREET
         return 0
@@ -663,10 +850,10 @@ class Room:
             return
         table = self.table
         if table.hand_running:
-            member = self.members.get(table.turn)
+            member = self._turn_member()
             if member and member.bot:
                 try:
-                    table.act(table.turn, *bots.choose(table, table.turn))
+                    table.act(table.turn, *bots.choose(table, table.turn, name=member.name))
                 except Exception:  # ne doit pas arriver : la table ne doit jamais bloquer
                     logging.exception("Un bot de la table %s n'a pas su jouer", self.code)
                     legal = table.legal_actions(table.turn)
@@ -699,9 +886,10 @@ class Room:
         if between_hands and self.sng:
             self._eliminate()
         elif between_hands:
-            # Partie libre : un bot sans jetons reprend sa recharge gratuite.
-            for pid, member in self.members.items():
-                if member.bot and self.table.players[pid].stack == 0:
+            # Partie libre : un bot sans jetons (ou une équipe de bots) reprend sa recharge gratuite.
+            for pid, player in self.table.players.items():
+                people = self._members_of(pid)
+                if people and all(m.bot for m in people) and player.stack == 0:
                     self.table.recharge(pid, self._fresh_stack())
         if (
             self.state == "lobby"
@@ -716,6 +904,7 @@ class Room:
         else:
             self.clock.stop()
         self._schedule()
+        self._schedule_advice()
         await asyncio.gather(*(self.send(m, self.view(m)) for m in self._sockets()))
 
     def _paused(self) -> bool:
@@ -751,8 +940,61 @@ class Room:
             "minutes": self.settings["level_time"],
         }
 
+    def _duo_view(self, view: dict, member: Member) -> dict:
+        """Une place par personne : chaque allié tient ses 2 cartes, la mise est chez celui qui décide."""
+        captains, seats, players = {}, {}, []
+        for entry in view["players"]:
+            team = entry["pid"]
+            people = self.teams.get(team, [])
+            captain = self._captain(team)
+            captains[team] = captain.pid if captain else None
+            cards = entry["cards"]
+            for index, pid in enumerate(people):
+                lead = pid == captains[team]
+                seat = 2 * index + TEAMS.index(team)  # les alliés sont face à face
+                if lead:
+                    seats[entry["seat"]] = seat
+                players.append({
+                    **entry,
+                    "pid": pid,
+                    "name": self.members[pid].name,
+                    "seat": seat,
+                    "bet": entry["bet"] if lead else 0,
+                    "last": entry["last"] if lead else "",
+                    # Seul dans son équipe, on tient ses 4 cartes.
+                    "cards": cards[2 * index:2 * index + 2] if cards and len(people) > 1 else cards,
+                    "team": team,
+                    "team_name": entry["name"],
+                    "lead": lead,
+                })
+        view["players"] = sorted(players, key=lambda p: p["seat"])
+        view["button"] = seats.get(view["button"], -1)
+        team = self._team_of(member.pid)
+        turn = view["turn"]
+        view["turn"] = captains.get(turn)
+        if view["turn"] != member.pid:
+            view["actions"] = {}
+        # L'allié qui ne décide pas peut conseiller pendant le tour de son équipe.
+        view["advice"] = self._advice_options(turn) if team and turn == team and view["turn"] != member.pid else []
+        result = view["result"]
+        if result:
+            # Le gain va vers celui qui a décidé ; la main montrée s'affiche chez les deux alliés.
+            view["result"] = {
+                **result,
+                "winners": [
+                    {**w, "pid": captains.get(w["pid"]) or w["pid"], "team": w["pid"]}
+                    for w in result["winners"]
+                ],
+                "hands": {pid: text for t, text in result["hands"].items() for pid in self.teams.get(t, [])},
+                "best": {captains.get(t) or t: cards for t, cards in result["best"].items()},
+            }
+        return view
+
     def view(self, member: Member) -> dict:
-        table = self.table.view(member.pid)
+        team = self._team_of(member.pid) if self.duo else None
+        table = self.table.view(team or member.pid)
+        if self.duo:
+            table = self._duo_view(table, member)
         for player in table["players"]:
             other = self.members.get(player["pid"])
             player["online"] = bool(other and (other.socket or other.bot))
@@ -760,17 +1002,18 @@ class Room:
             if player["bot"]:
                 player["style"] = bots.style_label(player["name"])
             player["away"] = bool(other and other.away)
-            place = self.places.get(player["pid"])
+            place = self.places.get(player.get("team") or player["pid"])
             player["place"] = place["place"] if place and self.state == "playing" else None
         votes = self.next_date["votes"] if self.next_date else {}
         remaining = self._deadline - time.monotonic() if self._deadline else 0
-        turn = self.members.get(self.table.turn) if self.table.turn else None
+        turn = self._turn_member()
         banking = bool(self._bank and turn and self._bank[2] == turn.pid)
         return {
             "type": "state",
             "code": self.code,
             "state": self.state,
             "me": member.pid,
+            "team": team,
             "host": self.host,
             "ending": self.ending,
             "settings": self.settings,
@@ -804,6 +1047,6 @@ class Room:
         }
 
     def close(self):
-        for task in (self._timer, self._host_timer, self._review_task):
+        for task in (self._timer, self._host_timer, self._review_task, self._advice_task):
             if task:
                 task.cancel()

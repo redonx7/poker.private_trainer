@@ -51,6 +51,8 @@ class Player:
 class Table:
     VARIANT = "holdem"
     MAX_SEATS = MAX_PLAYERS
+    TEAM_SIZE = 1  # personnes derrière chaque place (2 en 2 contre 2)
+    HOLE_CARDS = 2  # cartes distribuées à chaque place
     LAST_STREET = "river"  # après cette rue, l'abattage
 
     def __init__(self, start_stack=1000, small_blind=10, big_blind=20, rng=None, ante=0):
@@ -193,7 +195,7 @@ class Table:
         button = order[0]
         self.button = button.seat
         for p in order:
-            p.cards = self.deck.deal(2)
+            p.cards = self.deck.deal(self.HOLE_CARDS)
 
         self.records.append(
             {

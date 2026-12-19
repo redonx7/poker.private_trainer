@@ -2,7 +2,7 @@
 
 > Nom provisoire. Application de poker privée et gratuite, avec une review de chaque partie inspirée des échecs en ligne.
 
-**Statut : V1 terminée, V2 commencée**, sur la branche locale `v1`. La V2 a pour l'instant l'entraîneur, la review détaillée et Blind Bluff ; la V3 n'est pas commencée.
+**Statut : V1 terminée, V2 commencée**, sur la branche locale `v1`. La V2 a pour l'instant l'entraîneur, la review détaillée, Blind Bluff et le 2 contre 2 ; la V3 n'est pas commencée.
 
 ## Lancer le jeu
 
@@ -24,6 +24,8 @@ Ouvre `http://localhost:8000`, crée une table et partage le lien. Les télépho
 **S'entraîner :** depuis l'accueil, « S'entraîner seul » propose des exercices courts : ouvrir ou se coucher, tapis ou couche, payer un tapis, tirage contre un tapis et compter les outs. Chaque réponse est notée avec les règles de la review, et la progression reste sur l'appareil.
 
 **Blind Bluff :** dans le salon, choisis le jeu « Blind Bluff » (de 2 à 6 joueurs). Ses règles sont plus bas.
+
+**2 contre 2 :** dans le salon, choisis le jeu « 2 contre 2 », forme les équipes avec « Changer d'équipe » et complète avec des bots s'il manque du monde. Ses règles sont plus bas.
 
 **Mettre le jeu en ligne :** suis [DEPLOIEMENT.md](DEPLOIEMENT.md) (Docker, HTTPS automatique avec Caddy).
 
@@ -47,8 +49,9 @@ python -m pytest
 | `poker/cards.py` | Cartes, paquet, comparaison des mains |
 | `poker/engine.py` | Règles du Hold'em : mises, tapis, pots secondaires, ante. Les autres jeux en héritent |
 | `poker/blindbluff.py` | Blind Bluff : qui voit quelle carte, valeur des mains à deux cartes |
+| `poker/duo.py` | 2 contre 2 : chaque équipe est un joueur à 4 cartes pour le moteur |
 | `poker/structure.py` | Blinds qui montent : niveaux et vitesses |
-| `poker/room.py` | Table privée : joueurs, spectateurs, minuteur, sit and go, revanche |
+| `poker/room.py` | Table privée : joueurs, spectateurs, minuteur, sit and go, revanche, équipes et conseils du 2 contre 2 |
 | `poker/preflop.py` | Classement des 169 mains de départ, fourchettes, calcul des chances |
 | `poker/review.py` | Review : rejoue chaque main et note les cas clairs. Tous les seuils sont en haut du fichier |
 | `poker/trainer.py` | Entraîneur : situations tirées au hasard, notées par la review |
@@ -56,7 +59,7 @@ python -m pytest
 | `poker/limits.py` | Compteurs des freins contre les abus |
 | `poker/server.py` | Serveur web, messages, freins contre les abus, en-têtes de sécurité |
 | `static/` | Interface (HTML, CSS, JavaScript) |
-| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots et de Blind Bluff |
+| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff et du 2 contre 2 |
 | `bots.py` | Bots externes, pour tester le réseau |
 | `Dockerfile`, `docker-compose.yml`, `deploy/` | Mise en ligne, voir [DEPLOIEMENT.md](DEPLOIEMENT.md) |
 
@@ -74,7 +77,7 @@ Commence par lire `cards.py`, puis `engine.py`.
 
 ## Le projet
 
-- Texas Hold'em No Limit, de 2 à 9 joueurs, et Blind Bluff, de 2 à 6
+- Texas Hold'em No Limit, de 2 à 9 joueurs, Blind Bluff, de 2 à 6, et 2 contre 2, à 4
 - Tables privées, avec un code ou un lien d'invitation
 - Jetons fictifs uniquement, aucune mise réelle
 - Review après la partie : elle note la décision, jamais le résultat
@@ -100,6 +103,17 @@ Ces règles sont des choix, faciles à changer dans `poker/blindbluff.py` :
 - À la fin de la main, chacun découvre sa carte front. Les cartes gardées par les joueurs couchés restent cachées.
 - Les bots jouent avec les seules cartes qu'ils ont le droit de voir.
 - La review ne note pas Blind Bluff : ses repères viennent du Hold'em.
+
+### 2 contre 2
+
+Ces règles sont des choix, faciles à changer dans `poker/duo.py` et `poker/room.py` :
+
+- Deux équipes de deux, les alliés assis face à face. Chacun reçoit 2 cartes et voit celles de son allié ; les adversaires et les spectateurs ne voient rien avant l'abattage.
+- L'équipe a un tapis commun. Sa main, ce sont les 5 meilleures cartes parmi ses 4 cartes et les 5 du tableau.
+- À chaque main, un seul allié décide pour l'équipe. Entre deux humains, la décision passe de l'un à l'autre à chaque main. Un bot ne décide que si aucun humain de son équipe n'est là, et celui qui arrive pendant une main attend la suivante.
+- L'autre allié peut conseiller : se coucher, checker, suivre ou relancer. Seule son équipe voit le conseil. Un bot allié donne son avis de lui-même.
+- Il faut 4 joueurs pour commencer. En partie libre, si quelqu'un part, son allié continue seul avec les 4 cartes, et un nouveau venu peut reprendre la place libre. En sit and go, une équipe abandonne quand ses deux joueurs sont partis. À la revanche, un bot remplace celui qui est parti.
+- La review ne note pas le 2 contre 2 : ses repères viennent du Hold'em à 2 cartes.
 
 ## Roadmap
 
@@ -182,7 +196,7 @@ Sans abonnement pour l'instant.
 - [x] Historique des mains en français
 - [ ] Comptes
 - [ ] Niveaux et surnoms
-- [ ] 2 contre 2
+- [x] 2 contre 2 : équipes face à face, tapis commun, un allié décide, l'autre conseille
 - [x] Blind Bluff : de 2 à 6 joueurs, un seul tour de mise, bots compris
 - [ ] Tournois
 - [ ] Saisons

@@ -103,7 +103,7 @@ def _straight_high(ranks) -> int:
 
 
 def best_hand(cards) -> tuple:
-    """Le meilleur score possible avec 5 cartes parmi celles données (5 à 7).
+    """Le meilleur score possible avec 5 cartes parmi celles données (5 à 9).
 
     Donne le même résultat que score_five() sur la meilleure combinaison de
     5 cartes, mais sans essayer les 21 combinaisons : les bots et la review

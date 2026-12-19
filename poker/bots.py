@@ -10,6 +10,7 @@ suit un tapis quand la cote le permet, mise ses bonnes mains et bluffe un peu.
 
 import random
 
+from .cards import best_hand
 from .engine import Table
 from .preflop import CARDS, DECK, PERCENTILE, equity_vs_range, top
 from .review import (
@@ -58,6 +59,10 @@ DEFEND_OTHERS = 16  # payer une relance depuis une autre place
 RESPECT = {"flop": 0.03, "turn": 0.06, "river": 0.09}  # face à une mise, après le flop
 LIMP_FACTOR = 0.5  # entrer en suivant plutôt qu'en relançant : (1 - agressivité) × ce facteur
 BLUFF_SAMPLES = 300  # Blind Bluff : tirages pour estimer ses chances
+# 2 contre 2 : tirages, et chances à partir desquelles l'équipe mise ou relance
+DUO_SAMPLES = 200
+DUO_VALUE = 0.62
+DUO_STRONG = 0.72
 
 
 def style_of(name: str) -> dict:
@@ -254,12 +259,56 @@ def _blind_bluff(table, pid, legal, style, rng):
     return "fold", 0
 
 
-def choose(table: Table, pid: str, rng=random) -> tuple[str, int]:
-    """L'action du bot : ("fold" | "check" | "call" | "raise", montant total de la mise)."""
+def _duo_equity(table, pid, rng) -> float:
+    """2 contre 2 : les chances de l'équipe, qui connaît ses 4 cartes et le tableau, rien de plus."""
+    known = [*table.players[pid].cards, *table.board]
+    codes = {card.code for card in known}
+    unseen = [CARDS[code] for code in DECK if code not in codes]
+    opponents = sum(1 for p in table._live() if p.pid != pid)
+    missing = 5 - len(table.board)
+    won = 0.0
+    for _ in range(DUO_SAMPLES):
+        # Le reste du tableau et les 4 cartes de chaque équipe adverse sont tirés au hasard.
+        drawn = rng.sample(unseen, missing + 4 * opponents)
+        board = [*table.board, *drawn[:missing]]
+        mine = best_hand([*table.players[pid].cards, *board])
+        others = drawn[missing:]
+        best = max(best_hand([*others[4 * i:4 * i + 4], *board]) for i in range(opponents))
+        won += 1.0 if mine > best else 0.5 if mine == best else 0.0
+    return won / DUO_SAMPLES
+
+
+def _duo(table, pid, legal, style, rng):
+    equity = _duo_equity(table, pid, rng)
+    can_raise = "raise" in legal
+    to_call = legal["call"]
+    pot = table.pot
+    if to_call == 0:
+        if can_raise and (equity > DUO_VALUE and rng.random() < 0.4 + style["aggression"] / 2
+                          or rng.random() < style["bluff"]):
+            return _raise_to(table, legal, max(pot * rng.choice((0.5, 0.66, 0.75)), table.big_blind))
+        return "check", 0
+    needed = to_call / (pot + to_call)
+    if can_raise and equity > DUO_STRONG and rng.random() < style["aggression"]:
+        return _raise_to(table, legal, 3 * table.current_bet)
+    if equity >= needed + 0.03 + style["call"]:
+        return "call", 0
+    if can_raise and rng.random() < style["bluff"] * 0.4:
+        return _raise_to(table, legal, 3 * table.current_bet)
+    return "fold", 0
+
+
+def choose(table: Table, pid: str, rng=random, name: str | None = None) -> tuple[str, int]:
+    """L'action du bot : ("fold" | "check" | "call" | "raise", montant total de la mise).
+
+    name : le bot qui décide, quand la place est celle d'une équipe.
+    """
     legal = table.legal_actions(pid)
-    style = style_of(table.players[pid].name)
+    style = style_of(name or table.players[pid].name)
     if table.VARIANT == "blind_bluff":
         kind, amount = _blind_bluff(table, pid, legal, style, rng)
+    elif table.VARIANT == "duo":
+        kind, amount = _duo(table, pid, legal, style, rng)
     elif table.phase == "preflop":
         kind, amount = _preflop(table, _spot(table, pid), legal, style, rng)
     else:
