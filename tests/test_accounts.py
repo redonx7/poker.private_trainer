@@ -203,6 +203,9 @@ def test_a_finished_game_is_reported_once_for_each_account():
         result = reported[0][1]
         assert result["game"] == "holdem" and result["hands"] == 1 and result["players"] == 2
         assert "accuracy" in result
+        # Pour les niveaux et les surnoms : les chiffres de la review et les faits de la partie.
+        assert {"important", "well_played", "brilliant", "knockouts", "lowest", "seven_deuce"} <= set(result)
+        assert result["knockouts"] == 0 and result["lowest"] > 0
         room.close()
         assert len(reported) == 1
 

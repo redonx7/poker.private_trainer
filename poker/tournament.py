@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import bots
+from . import bots, levels
 from .accounts import parse_stamp, stamp
 from .engine import PokerError
 from .room import Member, Room, new_code
@@ -100,6 +100,8 @@ class Entry:
     knockouts: int = 0
     chips: int = STACK  # ses jetons quand il sort
     new_here: bool = False  # déplacé, pas encore de main jouée à sa nouvelle table
+    lowest: float | None = None  # son plus petit tapis en grosses blinds, au début d'une main
+    seven_deuce: bool = False  # un pot gagné avec 7-2
 
 
 class TournamentRoom(Room):
@@ -273,10 +275,19 @@ class Tournament:
             return None
         return next((entry for entry in self.entries.values() if entry.account == account), None)
 
+    def counts(self, entry: Entry) -> tuple[int, int]:
+        """Pots gagnés et éliminations : ceux des tables quittées, plus ceux de sa table actuelle."""
+        player = entry.room.table.players.get(entry.pid) if entry.room else None
+        return entry.wins + (player.wins if player else 0), entry.knockouts + (player.knockouts if player else 0)
+
     def ranking(self) -> list[dict]:
         placed = sorted((e for e in self.entries.values() if e.place), key=lambda e: e.place)
-        return [{"name": e.name, "place": e.place, "wins": e.wins, "knockouts": e.knockouts, "bot": e.bot}
-                for e in placed]
+        lines = []
+        for entry in placed:
+            wins, knockouts = self.counts(entry)
+            lines.append({"name": entry.name, "place": entry.place, "wins": wins, "knockouts": knockouts,
+                          "bot": entry.bot})
+        return lines
 
     def standings(self) -> list[dict]:
         """Ceux qui restent, du plus gros tapis au plus petit, puis les éliminés."""
@@ -330,6 +341,12 @@ class Tournament:
             return
         busted = [self.entries[pid] for pid, player in room.table.players.items()
                   if player.stack == 0 and self.entries[pid].place is None]
+        if room.table.records:  # pour les surnoms : plus petit tapis, 7-2 gagnant
+            record = room.table.records[-1]
+            for pid in record["players"]:
+                facts = {"lowest": self.entries[pid].lowest, "seven_deuce": self.entries[pid].seven_deuce}
+                levels.merge(facts, levels.hand_facts(record, pid))
+                self.entries[pid].lowest, self.entries[pid].seven_deuce = facts["lowest"], facts["seven_deuce"]
         if busted:
             start = room.table.records[-1]["players"] if room.table.records else {}
             # Sortis pendant la même main : le plus gros tapis de départ finit devant.
@@ -383,11 +400,6 @@ class Tournament:
         alive = self.alive()
         for entry in alive:
             entry.chips = self.chips(entry)
-        for entry in self.entries.values():
-            player = entry.room.table.players.get(entry.pid) if entry.room else None
-            if player:  # encore assis : ses mains gagnées comptent
-                entry.wins += player.wins
-                entry.knockouts += player.knockouts
         self.state = "finished"
         self.finished_at = time.monotonic()
         self.by_chips = len(alive) > 1  # plus que des bots : classés sans finir de jouer
@@ -565,6 +577,9 @@ class Calendar:
             "place": entry.place,
             "players": len(tournament.entries),
             "accuracy": None,
+            "knockouts": tournament.counts(entry)[1],
+            "lowest": entry.lowest,
+            "seven_deuce": entry.seven_deuce,
         })
 
     def _finished(self, tournament: Tournament):
@@ -609,7 +624,8 @@ class Calendar:
         item = self._describe(db, row, account)
         live = self.live.get(tid)
         if row["state"] == "open":
-            item["players"] = [line["name"] for line in db.entries(tid)]
+            item["players"] = [{"name": line["name"], "title": levels.title_name(line["title"])}
+                               for line in db.entries(tid)]
         elif live:
             item["standings"] = live.standings()
             if live.state == "running":  # fini : plus de table à regarder

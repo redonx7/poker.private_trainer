@@ -2,7 +2,7 @@
 
 > Nom provisoire. Application de poker privée et gratuite, avec une review de chaque partie inspirée des échecs en ligne.
 
-**Statut : V1 terminée, V2 commencée**, sur la branche locale `v1`. La V2 a pour l'instant l'entraîneur, la review détaillée, Blind Bluff, le 2 contre 2, les comptes et les tournois ; la V3 n'est pas commencée.
+**Statut : V1 terminée, V2 commencée**, sur la branche locale `v1`. La V2 a pour l'instant l'entraîneur, la review détaillée, Blind Bluff, le 2 contre 2, les comptes, les tournois, les niveaux et les surnoms ; la V3 n'est pas commencée.
 
 ## Lancer le jeu
 
@@ -27,7 +27,7 @@ Ouvre `http://localhost:8000`, crée une table et partage le lien. Les télépho
 
 **2 contre 2 :** dans le salon, choisis le jeu « 2 contre 2 », forme les équipes avec « Changer d'équipe » et complète avec des bots s'il manque du monde. Ses règles sont plus bas.
 
-**Comptes :** facultatifs, depuis « Se connecter ou créer un compte » en bas de l'accueil. Un pseudo et un mot de passe suffisent, sans adresse e-mail. Un code de secours, montré une seule fois à l'inscription, permet de changer un mot de passe oublié. Connecté, ton pseudo te suit sur tous tes appareils et ta page garde le bilan de tes parties : jetons gagnés ou perdus en partie libre, sit and go gagnés, places en tournoi, précision de la review. Une partie quittée en cours de route compte aussi. Tu peux supprimer ton compte depuis cette page : tout est effacé. La base est un seul fichier, `data/poker.db` (la variable `POKER_DB` en choisit un autre).
+**Comptes :** facultatifs, depuis « Se connecter ou créer un compte » en bas de l'accueil. Un pseudo et un mot de passe suffisent, sans adresse e-mail. Un code de secours, montré une seule fois à l'inscription, permet de changer un mot de passe oublié. Connecté, ton pseudo te suit sur tous tes appareils et ta page garde le bilan de tes parties : jetons gagnés ou perdus en partie libre, sit and go gagnés, places en tournoi. Elle montre aussi ton niveau, tiré de la précision de la review, et tes surnoms, gagnés en jouant. Une partie quittée en cours de route compte aussi. Tu peux supprimer ton compte depuis cette page : tout est effacé. La base est un seul fichier, `data/poker.db` (la variable `POKER_DB` en choisit un autre).
 
 **Tournois :** l'accueil montre le prochain, chaque soir à 21 h 30 (heure de Paris). Il faut un compte pour s'inscrire, jusqu'à l'heure du départ. Au départ, des bots prennent les places libres, puis chacun est envoyé à sa table. Sur la page du tournoi, tout le monde peut suivre le classement et regarder une table. Ses règles sont plus bas. Pour en essayer un sans attendre le soir, choisis l'heure du départ : `POKER_TOURNOIS=14:05 python run.py` (ou `14:05,14:30` pour deux).
 
@@ -62,11 +62,12 @@ python -m pytest
 | `poker/bots.py` | Stratégie et styles des bots ajoutés depuis l'interface |
 | `poker/accounts.py` | Comptes : inscription, connexion, code de secours, sessions, bilan des parties, inscriptions aux tournois |
 | `poker/tournament.py` | Tournois : horaires, tables de 6, équilibrage, éliminations, classement |
+| `poker/levels.py` | Niveaux et surnoms : seuils, conditions, ce qu'une partie montre d'un joueur |
 | `poker/backup.py` | Sauvegarde et restauration de la base des comptes, sans arrêter le jeu |
 | `poker/limits.py` | Compteurs des freins contre les abus |
 | `poker/server.py` | Serveur web, messages, comptes, freins contre les abus, en-têtes de sécurité |
 | `static/` | Interface (HTML, CSS, JavaScript) |
-| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff, du 2 contre 2, des comptes, des sauvegardes et des tournois |
+| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff, du 2 contre 2, des comptes, des sauvegardes, des tournois, des niveaux et des surnoms |
 | `bots.py` | Bots externes, pour tester le réseau |
 | `Dockerfile`, `docker-compose.yml`, `deploy/` | Mise en ligne, voir [DEPLOIEMENT.md](DEPLOIEMENT.md) |
 
@@ -139,6 +140,20 @@ Ces règles sont des choix, faciles à changer en haut de `poker/tournament.py` 
 - Avant chaque main, une table qui a 2 joueurs de plus qu'une autre lui envoie celui qui paierait la prochaine grosse blind. Un joueur qui vient d'arriver joue au moins une main avant de repartir, sauf s'il n'y a personne d'autre. Quand les joueurs tiennent sur une table de moins, la moins remplie est cassée.
 - Quand il ne reste que des bots en course, le tournoi s'arrête : ils sont classés selon leurs jetons.
 - Ta place compte dans le bilan de ton compte. La review ne note pas encore les tournois.
+
+### Niveaux et surnoms
+
+Il faut un compte. Ces règles sont des choix, faciles à changer dans `poker/levels.py` :
+
+- Le niveau suit la précision de la review au Texas Hold'em : la part des décisions importantes bien jouées, sur les 100 dernières environ. Le 2 contre 2, Blind Bluff et les tournois n'y comptent pas.
+- Six niveaux, chacun avec une précision et un nombre de mains de Texas Hold'em : débutant (au départ), initié (40 %, 100 mains), régulier (60 %, 300 mains), solide (75 %, 600 mains), expert (85 %, 1 000 mains) et maître (95 %, 2 000 mains). La précision se mesure dès 20 décisions importantes.
+- Repères mesurés sur des milliers de mains : les bots les plus sûrs font 93 à 94 % de précision, les plus prudents 65 %, les plus curieux 54 %, des coups joués au hasard 5 %. Le niveau maître demande de faire mieux que les meilleurs bots.
+- Un niveau atteint reste acquis, même après une mauvaise série : rien ne se perd en arrêtant de jouer.
+- On écrit « niveau expert » : l'adjectif va avec le niveau, pas avec la personne.
+- 13 surnoms se gagnent en jouant, jamais en boutique : la Comète, la Couronne, la Sentinelle, le Phénix, la Tempête, l'Éclair, la Boussole, le Métronome, le Pilier, le Caméléon, le Tandem, le Sphinx et le Culot. La page du compte dit comment gagner chacun.
+- Un surnom gagné reste acquis. On en porte un au plus, choisi sur la page de son compte. Les autres voient le surnom porté et le niveau au salon et sur la fiche du joueur à la table (touche un joueur pour l'ouvrir), et le surnom dans les inscriptions d'un tournoi. Le niveau débutant, celui de tout nouveau compte, n'est pas montré au salon.
+- Un nouveau niveau ou un nouveau surnom est annoncé à la fin de la partie.
+- Les parties jouées avant les niveaux comptent pour les mains, pas pour la précision : le détail de leur review n'a pas été gardé.
 
 ## Roadmap
 
@@ -220,7 +235,7 @@ Sans abonnement pour l'instant.
 - [x] Review détaillée : précision, bilan par type de décision, mains notées rejouées, lien vers l'entraîneur
 - [x] Historique des mains en français
 - [x] Comptes : pseudo et mot de passe sans e-mail, code de secours, bilan des parties, suppression, sauvegardes
-- [ ] Niveaux et surnoms
+- [x] Niveaux et surnoms : 6 niveaux tirés de la précision de la review, 13 surnoms gagnés en jouant, un surnom porté visible aux tables
 - [x] 2 contre 2 : équipes face à face, tapis commun, un allié décide, l'autre conseille
 - [x] Blind Bluff : de 2 à 6 joueurs, un seul tour de mise, bots compris
 - [x] Tournois : un par jour, tables de 6 équilibrées, inscription avec un compte, page de suivi, place gardée dans le bilan
@@ -272,7 +287,7 @@ En V2, la review devient détaillée :
 - un bouton vers l'exercice de l'entraîneur qui travaille le point le plus faible ;
 - les mains notées rejouées action par action, avec ce que le joueur voyait : ses cartes, le tableau et les mains montrées à l'abattage. Ce détail n'est envoyé que lorsque le joueur l'ouvre.
 
-Les niveaux (Débutant, Initié, Régulier, Solide, Expert, Maître) attendent que la review soit jugée fiable. Le 2 contre 2 et Blind Bluff n'y comptent pas.
+Les niveaux (débutant, initié, régulier, solide, expert, maître) viennent de la précision de la review : voir « Niveaux et surnoms ». Mesurée sur les bots, elle sépare nettement les styles de jeu. Le 2 contre 2 et Blind Bluff n'y comptent pas.
 
 ## Règles du projet
 

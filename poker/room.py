@@ -8,7 +8,7 @@ import time
 import unicodedata
 from datetime import datetime
 
-from . import bots, review
+from . import bots, levels, review
 from .blindbluff import BlindBluffTable
 from .duo import TEAM_LABELS, TEAMS, DuoTable, team_name
 from .engine import PokerError, Table
@@ -67,6 +67,19 @@ def clean_name(name) -> str:
     return " ".join("".join(kept).split())[:14]
 
 
+def review_numbers(report: dict | None) -> dict:
+    """Ce que le bilan d'une partie garde de sa review : la précision et ses décisions importantes."""
+    if not report:
+        return {"accuracy": None}
+    counts = report["counts"]
+    return {
+        "accuracy": report["accuracy"],
+        "important": report["important"],
+        "well_played": sum(counts[rating] for rating in review.IMPORTANT_GOOD),
+        "brilliant": counts["brilliant"],
+    }
+
+
 def capacity(game: str) -> int:
     """Le nombre de personnes qui peuvent s'asseoir pour ce jeu."""
     table = GAMES[game]
@@ -101,6 +114,8 @@ class Member:
         self.last_advice = -ADVICE_GAP
         self.since = -1  # 2 contre 2 : la main en cours à son arrivée (-1 : arrivé entre deux mains)
         self.account: int | None = None  # le compte connecté, s'il y en a un
+        self.title: str | None = None  # son surnom, s'il en porte un
+        self.level: str | None = None  # son niveau, avec un compte
 
     @property
     def present(self) -> bool:
@@ -702,6 +717,9 @@ class Room:
             "place": place["place"] if place else None,
             # Les places en jeu : les joueurs, ou les équipes en 2 contre 2.
             "players": self.entrants if self.sng else len(self.table.players),
+            # Pour les surnoms : éliminations, plus petit tapis, 7-2 gagnant.
+            "knockouts": player.knockouts,
+            **levels.game_facts(self.table.records, player_pid),
         }
 
     def _report(self):
@@ -710,8 +728,7 @@ class Room:
         if not results:
             return
         for pid, (account, result) in results.items():
-            accuracy = (self.reviews.get(pid) or {}).get("accuracy")
-            self._give_result(account, {**result, "accuracy": accuracy})
+            self._give_result(account, {**result, **review_numbers(self.reviews.get(pid))})
 
     def _give_result(self, account: int, result: dict):
         if self.on_result is None:
@@ -1066,6 +1083,8 @@ class Room:
             player["bot"] = bool(other and other.bot)
             if player["bot"]:
                 player["style"] = bots.style_label(player["name"])
+            elif other and other.account is not None:
+                player["title"], player["level"] = other.title, other.level
             player["away"] = bool(other and other.away)
             place = self.places.get(player.get("team") or player["pid"])
             player["place"] = place["place"] if place and self.state == "playing" else None

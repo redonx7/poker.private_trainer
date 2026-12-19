@@ -10,7 +10,8 @@ Choix, faciles à changer :
   tourne en un seul processus, une base séparée ne servirait à rien pour l'instant ;
 - on garde le bilan de chaque partie terminée, pour les statistiques ;
 - chacun peut supprimer son compte : tout ce qui le concerne est effacé ;
-- la même base garde les tournois et leurs inscrits : tout l'accès à la base est ici.
+- la même base garde les tournois et leurs inscrits, les niveaux et les surnoms
+  (leurs règles sont dans poker/levels.py) : tout l'accès à la base est ici.
 """
 
 import hashlib
@@ -23,6 +24,7 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import levels
 from .room import CODE_LETTERS, clean_name
 
 DB_PATH = os.environ.get("POKER_DB", "data/poker.db")
@@ -43,7 +45,9 @@ CREATE TABLE IF NOT EXISTS accounts (
     name_key TEXT NOT NULL UNIQUE,
     password TEXT NOT NULL,
     recovery TEXT NOT NULL,
-    created TEXT NOT NULL
+    created TEXT NOT NULL,
+    title TEXT,
+    level INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
@@ -61,7 +65,9 @@ CREATE TABLE IF NOT EXISTS games (
     net INTEGER NOT NULL,
     place INTEGER,
     players INTEGER NOT NULL,
-    accuracy INTEGER
+    accuracy INTEGER,
+    important INTEGER,
+    well_played INTEGER
 );
 CREATE INDEX IF NOT EXISTS games_by_account ON games (account, played);
 CREATE INDEX IF NOT EXISTS sessions_by_account ON sessions (account);
@@ -83,12 +89,33 @@ CREATE TABLE IF NOT EXISTS entries (
     PRIMARY KEY (tournament, account)
 );
 CREATE INDEX IF NOT EXISTS entries_by_account ON entries (account);
+CREATE TABLE IF NOT EXISTS titles (
+    account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    earned TEXT NOT NULL,
+    PRIMARY KEY (account, title)
+);
 """
+# Les colonnes ajoutées depuis la première version : une base plus ancienne les reçoit à l'ouverture.
+ADDED_COLUMNS = {
+    "accounts": {"title": "TEXT", "level": "INTEGER NOT NULL DEFAULT 0"},
+    "games": {"important": "INTEGER", "well_played": "INTEGER"},
+}
 TOURNAMENT_FIELDS = {"state", "entrants", "humans", "finished", "winner"}
 
 
 class AccountError(Exception):
     """Une demande refusée. Le message peut être montré au joueur."""
+
+
+def upgrade(db: sqlite3.Connection):
+    """Met une base au dernier schéma : les tables qui manquent, puis les colonnes ajoutées depuis."""
+    db.executescript(SCHEMA)
+    for table, columns in ADDED_COLUMNS.items():
+        have = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+        for name, kind in columns.items():
+            if name not in have:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {kind}")
 
 
 def now() -> datetime:
@@ -168,7 +195,7 @@ class Accounts:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA journal_mode = WAL")
-        self.db.executescript(SCHEMA)
+        upgrade(self.db)
 
     def close(self):
         with self.lock:
@@ -261,15 +288,23 @@ class Accounts:
 
     # ---------- Parties ----------
 
-    def record_game(self, account_id: int, game: dict):
-        """Garde le bilan d'une partie terminée : jeu, mode, mains, gain, place, précision."""
+    def record_game(self, account_id: int, game: dict) -> dict:
+        """Garde le bilan d'une partie terminée : jeu, mode, mains, gain, place, précision.
+
+        Rend ce que la partie fait gagner : {"titles": [surnoms nouveaux], "level": nouveau niveau ou None}.
+        """
         with self.lock:
-            self.db.execute(
-                "INSERT INTO games (account, played, game, mode, hands, net, place, players, accuracy)"
-                " SELECT ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM accounts WHERE id = ?)",
+            cursor = self.db.execute(
+                "INSERT INTO games (account, played, game, mode, hands, net, place, players, accuracy,"
+                " important, well_played)"
+                " SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM accounts WHERE id = ?)",
                 (account_id, now().isoformat(), game["game"], game["mode"], game["hands"], game["net"],
-                 game.get("place"), game["players"], game.get("accuracy"), account_id),
+                 game.get("place"), game["players"], game.get("accuracy"), game.get("important"),
+                 game.get("well_played"), account_id),
             )
+            if not cursor.rowcount:
+                return {"titles": [], "level": None}  # compte supprimé entre-temps
+            return self._award(account_id, game)
 
     def profile(self, account_id: int) -> dict | None:
         """Le compte, ses statistiques et ses dernières parties."""
@@ -292,10 +327,67 @@ class Accounts:
                 " WHERE account = ? ORDER BY played DESC, id DESC LIMIT ?",
                 (account_id, RECENT_GAMES),
             ).fetchall()
+            standing = self._standing(account_id)
+            earned = {line["title"]: line["earned"] for line in self.db.execute(
+                "SELECT title, earned FROM titles WHERE account = ?", (account_id,))}
         stats = {key: totals[key] or 0 for key in totals.keys()}
         stats["accuracy"] = int(totals["accuracy"]) if totals["accuracy"] is not None else None
         stats["best"] = totals["best"]  # meilleure place en tournoi, ou None
-        return {"account": account, "stats": stats, "games": [dict(row) for row in recent]}
+        level = {
+            "index": account["level"],
+            "precision": standing["precision"],
+            "sample": standing["sample"],
+            "hands": standing["holdem_hands"],
+            "ladder": levels.ladder(),
+        }
+        titles = [{"key": key, "name": name, "how": how, "earned": earned.get(key)} for key, name, how in levels.TITLES]
+        return {"account": account, "stats": stats, "games": [dict(row) for row in recent], "level": level,
+                "titles": titles}
+
+    # ---------- Niveaux et surnoms ----------
+
+    def set_title(self, account_id: int, key: str | None):
+        """Le surnom porté : un de ceux qu'il a gagnés, ou aucun."""
+        with self.lock:
+            if key is not None and not self.db.execute(
+                    "SELECT 1 FROM titles WHERE account = ? AND title = ?", (account_id, key)).fetchone():
+                raise AccountError("Ce surnom n'est pas encore gagné.")
+            self.db.execute("UPDATE accounts SET title = ? WHERE id = ?", (key, account_id))
+
+    def _standing(self, account_id: int) -> dict:
+        """Ce dont les niveaux et les surnoms ont besoin, tiré du bilan des parties."""
+        row = self.db.execute(
+            "SELECT COALESCE(SUM(hands), 0) AS hands,"
+            " COALESCE(SUM(CASE WHEN game = 'holdem' THEN hands END), 0) AS holdem_hands,"
+            " COALESCE(SUM(mode = 'tournament' AND place <= 3), 0) AS podiums"
+            " FROM games WHERE account = ?",
+            (account_id,),
+        ).fetchone()
+        kinds = {line[0] for line in self.db.execute(
+            "SELECT DISTINCT game FROM games WHERE account = ?", (account_id,))}
+        recent = self.db.execute(
+            "SELECT important, well_played FROM games WHERE account = ? AND game = 'holdem' AND important > 0"
+            " ORDER BY id DESC LIMIT ?",
+            (account_id, levels.SAMPLE),
+        ).fetchall()
+        accuracy, sample = levels.precision((line["important"], line["well_played"]) for line in recent)
+        steady = [round(100 * line["well_played"] / line["important"]) for line in recent
+                  if line["important"] >= levels.STEADY_DECISIONS][:levels.STEADY_GAMES]
+        return {**dict(row), "kinds": kinds, "precision": accuracy, "sample": sample, "steady": steady}
+
+    def _award(self, account_id: int, game: dict) -> dict:
+        """Les surnoms et le niveau que la dernière partie fait gagner : gardés, et rendus s'ils sont nouveaux."""
+        standing = self._standing(account_id)
+        have = {line[0] for line in self.db.execute("SELECT title FROM titles WHERE account = ?", (account_id,))}
+        new = sorted(levels.earned(game, standing) - have, key=[key for key, _, _ in levels.TITLES].index)
+        moment = now().isoformat()
+        self.db.executemany("INSERT INTO titles (account, title, earned) VALUES (?, ?, ?)",
+                            [(account_id, key, moment) for key in new])
+        level = levels.level_for(standing["precision"], standing["holdem_hands"])
+        current = self.db.execute("SELECT level FROM accounts WHERE id = ?", (account_id,)).fetchone()["level"]
+        if level > current:  # un niveau atteint reste acquis
+            self.db.execute("UPDATE accounts SET level = ? WHERE id = ?", (level, account_id))
+        return {"titles": new, "level": level if level > current else None}
 
     # ---------- Tournois ----------
 
@@ -383,7 +475,7 @@ class Accounts:
         """Les inscrits, dans l'ordre d'inscription, avec leur place une fois éliminés."""
         with self.lock:
             rows = self.db.execute(
-                "SELECT e.account, a.name, e.place FROM entries e JOIN accounts a ON a.id = e.account"
+                "SELECT e.account, a.name, a.title, e.place FROM entries e JOIN accounts a ON a.id = e.account"
                 " WHERE e.tournament = ? ORDER BY e.registered, e.account",
                 (tournament_id,),
             ).fetchall()
@@ -406,7 +498,8 @@ class Accounts:
             return self.db.execute("SELECT id, password, recovery FROM accounts WHERE name_key = ?", (key,)).fetchone()
 
     def _account(self, account_id) -> dict | None:
-        row = self.db.execute("SELECT id, name, created FROM accounts WHERE id = ?", (account_id,)).fetchone()
+        row = self.db.execute("SELECT id, name, created, title, level FROM accounts WHERE id = ?",
+                              (account_id,)).fetchone()
         return dict(row) if row else None
 
     def _open_session(self, account_id: int) -> str:

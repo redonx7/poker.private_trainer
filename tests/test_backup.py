@@ -108,3 +108,5 @@ def test_an_older_backup_gets_the_tables_added_since(live, tmp_path):
     db.close()
     backup.restore(old.read_bytes(), path)
     assert database.tournament_filled() is False  # la table des tournois existe à nouveau
+    columns = {row[1] for row in database.db.execute("PRAGMA table_info(accounts)")}
+    assert {"title", "level"} <= columns  # et les colonnes des niveaux et surnoms aussi

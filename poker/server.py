@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import trainer
+from . import levels, trainer
 from .accounts import DB_PATH, AccountError, Accounts, name_key, stamp
 from .engine import PokerError
 from .limits import Bucket, Window
@@ -72,7 +72,40 @@ def store() -> Accounts:
 
 def record_result(account: int, result: dict):
     """Appelé par une table à la fin d'une partie, pour chaque joueur qui a un compte."""
-    store().record_game(account, result)
+    award = store().record_game(account, result)
+    if award["titles"] or award["level"] is not None:
+        announce(account, award)
+
+
+def account_members(account: int):
+    """Les places de ce compte aux tables ouvertes : (table, membre)."""
+    for room in rooms.values():
+        for member in (*room.members.values(), *room.spectators.values()):
+            if member.account == account:
+                yield room, member
+
+
+def announce(account: int, award: dict):
+    """Prévient le joueur de ce qu'il vient de gagner, à la table où il se trouve."""
+    level = levels.level_name(award["level"])
+    message = {"type": "award", "level": level, "titles": [levels.title_name(key) for key in award["titles"]]}
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = None  # hors du serveur : rien à envoyer
+    for room, member in account_members(account):
+        if level:
+            member.level = level
+        if member.socket is not None and loop is not None:
+            background(loop.create_task(room.send(member, message)))
+
+
+notices = set()  # les messages en cours d'envoi, gardés jusqu'au bout
+
+
+def background(task: asyncio.Task):
+    notices.add(task)
+    task.add_done_callback(notices.discard)
 
 
 # Les tournois : leurs tables sont dans rooms, comme les autres (voir poker/tournament.py).
@@ -212,6 +245,10 @@ class Password(BaseModel):
     password: str = ""
 
 
+class Title(BaseModel):
+    title: str | None = None
+
+
 def bearer(request: Request) -> str | None:
     header = request.headers.get("authorization", "")
     return header[7:].strip() if header[:7].lower() == "bearer " else None
@@ -301,6 +338,22 @@ async def delete_account(data: Password, request: Request):
                 member.account = None
     calendar.forget(account["id"])
     return {}
+
+
+@app.post("/api/account/title")
+async def choose_title(data: Title, request: Request):
+    """Le surnom porté, parmi ceux gagnés, ou aucun."""
+    account = await signed_in(request)
+    if data.title is not None and levels.title_name(data.title) is None:
+        raise HTTPException(400, "Ce surnom n'existe pas.")
+    try:
+        await asyncio.to_thread(store().set_title, account["id"], data.title)
+    except AccountError as error:
+        raise HTTPException(400, str(error)) from None
+    for room, member in account_members(account["id"]):
+        member.title = levels.title_name(data.title)
+        background(asyncio.create_task(room.update()))  # les autres le voient tout de suite
+    return {"title": data.title}
 
 
 # ---------- Tournois ----------
@@ -427,6 +480,9 @@ async def serve(ws: WebSocket, ip: str):
                 member = room.join(account["name"] if account else hello["name"])
             if account and member.account is None and not member.bot:
                 member.account = account["id"]
+            if account and member.account == account["id"]:
+                member.title = levels.title_name(account["title"])
+                member.level = levels.level_name(account["level"])
         except (PokerError, asyncio.TimeoutError) as error:
             text = str(error) or "Connexion trop lente."
             await ws.send_json({"type": "fatal", "message": text})

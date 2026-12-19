@@ -179,6 +179,15 @@ def test_a_moved_player_plays_a_hand_before_moving_again():
     assert not newcomer.new_here  # il joue cette main : la prochaine fois, il peut partir
 
 
+def test_knockouts_count_as_soon_as_they_happen():
+    tournament, _ = make([(7, "Ana")], seed=5)
+    tournament.start()
+    entry = tournament.entry_of(7)
+    entry.knockouts = 1  # à une table quittée
+    entry.room.table.players[entry.pid].knockouts = 2  # à sa table, avant de la quitter
+    assert tournament.counts(entry) == (entry.wins, 3)
+
+
 def test_leaving_the_table_is_abandoning():
     tournament, out = make([(7, "Ana")])
     tournament.start()
@@ -327,7 +336,7 @@ def test_register_then_play_at_the_table_given_by_the_tournament(client):
     tid = server.store().tournaments(soon - timedelta(days=1), soon + timedelta(hours=1))[0]["id"]
     assert client.post(f"/api/tournaments/{tid}/register").status_code == 401
     detail = client.post(f"/api/tournaments/{tid}/register", headers=auth).json()
-    assert detail["mine"] is True and detail["players"] == ["Ana"]
+    assert detail["mine"] is True and detail["players"] == [{"name": "Ana", "title": None}]
     assert client.post(f"/api/tournaments/{tid}/unregister", headers=auth).json()["mine"] is False
     client.post(f"/api/tournaments/{tid}/register", headers=auth)
     server.calendar.tick(soon + timedelta(seconds=2))

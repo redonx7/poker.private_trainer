@@ -134,12 +134,12 @@ function applyPrefs() {
 }
 
 let toastTimer;
-function toast(text) {
+function toast(text, duration = 3500) {
   const box = document.getElementById("toast");
   box.textContent = text;
   box.classList.add("on");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => box.classList.remove("on"), 3500);
+  toastTimer = setTimeout(() => box.classList.remove("on"), duration);
 }
 
 async function share(text, url) {
@@ -205,6 +205,8 @@ function connect(extra = {}) {
       showAdvice(data);
     } else if (data.type === "review_details") {
       showReviewDetails(data);
+    } else if (data.type === "award") {
+      showAward(data);
     } else if (data.type === "error") {
       autoTurn = null;
       toast(data.message);
@@ -449,7 +451,8 @@ function lobbyList(players, isHost) {
   return h("ul", { class: "list" }, players.map((p) =>
     h("li", {},
       h("span", { class: "who" }, avatar(p), h("span", {}, p.name + (p.pid === state.me ? " (toi)" : ""),
-        p.bot && p.style && h("span", { class: "small muted" }, ` · ${p.style}`))),
+        p.bot && p.style && h("span", { class: "small muted" }, ` · ${p.style}`),
+        badge(p) && h("span", { class: "badge-line small" }, badge(p)))),
       isHost && p.bot
         ? h("button", { class: "plain danger small", "aria-label": `Retirer ${p.name}`, onclick: () => send({ type: "remove_bot", pid: p.pid }) }, "Retirer")
         : h("span", { class: "small muted" }, status(p)))));
@@ -985,7 +988,8 @@ function seat(player, spot, dealt) {
   const playing = player.in_hand && !player.folded;
   const cards = playing ? (player.cards || [null, null]).map((c, i) => dealt(c, player.pid, i)) : [];
   return [
-    h("div", { class: `seat side-${side} ${seatClass(player)}`, style: `left:${x}%;top:${y}%`, "data-player": player.pid },
+    h("div", { class: `seat side-${side} ${seatClass(player)}`, style: `left:${x}%;top:${y}%`, "data-player": player.pid,
+      onclick: () => showPlayer(player) },
       h("div", { class: `cards${player.cards ? " shown" : ""}` }, cards),
       avatar(player, [state.table.turn === player.pid && ring(), bubble(player.pid)]),
       h("div", { class: "plate" },
@@ -2050,8 +2054,9 @@ function gameLine(game) {
       game.accuracy !== null && h("span", { class: "small muted" }, `précision ${game.accuracy} %`)));
 }
 
-function showProfile({ account: me, stats, games }) {
+function showProfile({ account: me, stats, games, level, titles }) {
   account = me;
+  const worn = titles.find((title) => title.key === me.title);
   const facts = [
     ["Parties terminées", number(stats.games)],
     ["Mains jouées", number(stats.hands)],
@@ -2059,13 +2064,16 @@ function showProfile({ account: me, stats, games }) {
     ["Sit and go", stats.sng ? `${number(stats.sng_wins)} gagné${stats.sng_wins > 1 ? "s" : ""} sur ${number(stats.sng)}` : "Aucun joué"],
     ["Tournois", stats.tournaments
       ? `${number(stats.tournaments)} joué${stats.tournaments > 1 ? "s" : ""} · au mieux ${ordinal(stats.best)}` : "Aucun joué"],
-    stats.accuracy !== null && ["Précision moyenne en review", `${stats.accuracy} %`],
-  ].filter(Boolean);
+  ]; // la précision est avec le niveau, plus bas
   app.replaceChildren(h("div", { class: "page account" },
     trainHead("Ton compte", leaveAccount, "Retour à l'accueil"),
     h("div", { class: "who" }, avatar({ name: me.name }),
-      h("span", {}, h("strong", {}, me.name), h("span", { class: "small muted" }, `Compte créé le ${formatDay(me.created)}`))),
+      h("span", {}, h("strong", {}, me.name),
+        h("span", { class: "badge-line" }, [worn?.name, `niveau ${level.ladder[level.index].name}`].filter(Boolean).join(" · ")),
+        h("span", { class: "small muted" }, `Compte créé le ${formatDay(me.created)}`))),
     h("dl", { class: "facts" }, facts.map(([title, text]) => h("div", {}, h("dt", {}, title), h("dd", {}, text)))),
+    levelSection(level),
+    titlesSection(titles, me.title),
     h("section", { class: "stack" },
       h("h2", {}, "Dernières parties"),
       games.length
@@ -2073,6 +2081,99 @@ function showProfile({ account: me, stats, games }) {
         : h("p", { class: "muted" }, "Tes parties terminées apparaîtront ici. Elles comptent quand tu joues connecté.")),
     h("button", { onclick: logout }, "Se déconnecter"),
     h("button", { class: "plain danger", onclick: confirmDelete }, "Supprimer mon compte")));
+}
+
+// ---------- Niveaux et surnoms ----------
+
+// Ce que les autres voient d'un joueur qui a un compte : « la Comète · niveau solide ».
+// Le niveau débutant, celui de tout nouveau compte, n'est pas montré au salon.
+function badge(player) {
+  const level = player.level && player.level !== "débutant" && `niveau ${player.level}`;
+  return [player.title, level].filter(Boolean).join(" · ");
+}
+
+function levelSection(level) {
+  const { ladder, index, precision, sample, hands } = level;
+  const next = ladder[index + 1];
+  let measure;
+  if (precision === null) {
+    measure = `Ta précision se mesure dès 20 décisions importantes notées par la review au Texas Hold'em. Tu en as ${number(sample)} pour l'instant.`;
+  } else {
+    measure = `Précision de ${precision} % sur tes ${number(sample)} dernières décisions importantes, avec ${plural(hands, "main")} de Texas Hold'em.`;
+  }
+  const needs = next && [
+    (precision ?? 0) < next.precision && `${next.precision} % de précision`,
+    hands < next.hands && `${number(next.hands - hands)} mains de plus`,
+  ].filter(Boolean);
+  return h("section", { class: "stack levels" },
+    h("h2", {}, `Niveau ${ladder[index].name}`),
+    h("p", {}, measure),
+    next
+      ? h("p", { class: "muted" }, needs.length
+        ? `Pour le niveau ${next.name}, il te faut ${needs.join(" et ")}.`
+        : `Le niveau ${next.name} t'attend à la fin de ta prochaine partie notée.`)
+      : h("p", { class: "muted" }, "C'est le plus haut niveau. Bravo !"),
+    h("ol", { class: "list ladder" }, ladder.map((step, at) =>
+      h("li", { class: at < index ? "done" : at === index ? "now" : "" },
+        h("span", { class: "who" }, h("span", { class: "rank" }, at < index ? "✓" : String(at + 1)), `Niveau ${step.name}`),
+        h("span", { class: "small muted" }, at === 0 ? "Au départ" : `${step.precision} % · ${number(step.hands)} mains`)))),
+    h("p", { class: "small muted" }, "Seules comptent les parties de Texas Hold'em notées par la review. Un niveau atteint reste acquis."));
+}
+
+function titlesSection(titles, wornKey) {
+  const won = titles.filter((title) => title.earned);
+  const sorted = [...won, ...titles.filter((title) => !title.earned)];
+  return h("section", { class: "stack titles" },
+    h("h2", {}, `Surnoms · ${won.length} sur ${titles.length}`),
+    h("p", { class: "muted" }, won.length
+      ? "Celui que tu portes s'affiche avec ton pseudo, au salon et sur ta fiche à la table."
+      : "Ils se gagnent en jouant. Celui que tu portes s'affiche avec ton pseudo, au salon et sur ta fiche à la table."),
+    h("ul", { class: "list" }, sorted.map((title) =>
+      h("li", { class: title.earned ? "won" : "locked" },
+        h("span", { class: "title-text" }, h("strong", {}, title.name), h("span", { class: "small muted" }, title.how)),
+        title.earned
+          ? h("button", { class: `small${title.key === wornKey ? " on" : ""}`, onclick: () => wearTitle(title.key === wornKey ? null : title.key) },
+            title.key === wornKey ? "Retirer" : "Porter")
+          : h("span", { class: "small muted" }, "À gagner")))));
+}
+
+async function wearTitle(key) {
+  try {
+    await api("/api/account/title", { method: "POST", body: { title: key } });
+    const data = await checkAccount();
+    if (data && location.pathname === "/compte") showProfile(data);
+    toast(key ? "Surnom porté" : "Surnom retiré");
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+// La fiche d'un joueur, quand on le touche à la table.
+function showPlayer(player) {
+  const dialog = h("dialog", { "aria-label": player.name, onclose: () => dialog.remove() });
+  let about;
+  if (player.bot) about = `Un bot du serveur, au style ${player.style}.`;
+  else if (player.level) about = `Niveau ${player.level}`;
+  else about = "Joue sans compte : pas de niveau ni de surnom.";
+  dialog.append(h("div", { class: "stack player-card" },
+    h("div", { class: "dialog-title" },
+      h("span", { class: "who" }, avatar(player), h("h2", {}, player.name)),
+      h("button", { class: "icon", "aria-label": "Fermer", onclick: () => dialog.close() }, icon("close"))),
+    player.title && h("p", { class: "badge-line" }, player.title),
+    h("p", { class: "muted" }, about)));
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function showAward({ level, titles }) {
+  const parts = [];
+  if (level) parts.push(`Tu passes au niveau ${level} !`);
+  if (titles.length) {
+    const names = listing(titles);
+    parts.push(titles.length > 1 ? `Nouveaux surnoms : ${names}.` : `Nouveau surnom : ${names}.`);
+    parts.push("À porter depuis ton compte.");
+  }
+  if (parts.length) toast(parts.join(" "), 7000);
 }
 
 async function logout() {
@@ -2445,7 +2546,9 @@ function tournamentPeople(item) {
     return h("section", { class: "stack" },
       h("h2", {}, `Inscriptions · ${item.registered} sur ${item.seats}`),
       item.players.length
-        ? h("ul", { class: "list" }, item.players.map((name) => h("li", {}, h("span", { class: "who" }, avatar({ name }), name))))
+        ? h("ul", { class: "list" }, item.players.map((player) => h("li", {},
+          h("span", { class: "who" }, avatar(player),
+            h("span", {}, player.name, player.title && h("span", { class: "badge-line small" }, player.title))))))
         : h("p", { class: "muted" }, "Personne pour l'instant."),
       h("p", { class: "small muted" }, "Au départ, des bots prennent les places libres. Les tables s'équilibrent au fil des éliminations."));
   }
