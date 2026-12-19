@@ -2,7 +2,7 @@
 
 > Nom provisoire. Application de poker privée et gratuite, avec une review de chaque partie inspirée des échecs en ligne.
 
-**Statut : V0 jouable.** La V1, la V2 et la V3 décrites plus bas ne sont pas encore codées.
+**Statut : V1 terminée**, sur la branche locale `v1`. La V2 et la V3 décrites plus bas ne sont pas encore codées.
 
 ## Lancer le jeu
 
@@ -19,7 +19,9 @@ Sous Windows, remplace les deux premières lignes par `py -m venv .venv` et `.ve
 
 Ouvre `http://localhost:8000`, crée une table et partage le lien. Les téléphones doivent être sur le même Wi-Fi que l'ordinateur. S'ils n'arrivent pas à se connecter, autorise Python dans le pare-feu.
 
-**Essayer tout seul :** crée une table, puis touche « Ajouter un bot » dans le salon. Pendant la partie, l'hôte peut aussi en ajouter ou en retirer depuis le Menu. Les bots jouent une stratégie simple, voient seulement leurs propres cartes et reprennent des jetons gratuits quand ils n'en ont plus. Ils ne jouent jamais sans au moins un humain présent.
+**Essayer tout seul :** crée une table, puis touche « Ajouter un bot » dans le salon. Pendant la partie, l'hôte peut aussi en ajouter ou en retirer depuis le Menu. Chaque bot a un style (solide, prudent, agressif ou curieux) : il ouvre selon sa place, joue tapis ou couche quand il lui reste peu de jetons et estime ses chances sans jamais voir les cartes des autres. En partie libre, les bots reprennent des jetons gratuits quand ils n'en ont plus. Ils ne jouent jamais sans au moins un humain présent.
+
+**Mettre le jeu en ligne :** suis [DEPLOIEMENT.md](DEPLOIEMENT.md) (Docker, HTTPS automatique avec Caddy).
 
 Pour tester le réseau avec de vrais clients, `bots.py` connecte des bots externes depuis un deuxième terminal (avec `.venv` activé) :
 
@@ -39,25 +41,30 @@ python -m pytest
 | Fichier | Rôle |
 | --- | --- |
 | `poker/cards.py` | Cartes, paquet, comparaison des mains |
-| `poker/engine.py` | Règles du Hold'em : mises, tapis, pots secondaires |
-| `poker/room.py` | Table privée : joueurs, minuteur, reconnexion, revanche |
-| `poker/bots.py` | Stratégie des bots ajoutés depuis l'interface |
-| `poker/server.py` | Serveur web et messages |
+| `poker/engine.py` | Règles du Hold'em : mises, tapis, pots secondaires, ante |
+| `poker/structure.py` | Blinds qui montent : niveaux et vitesses |
+| `poker/room.py` | Table privée : joueurs, spectateurs, minuteur, sit and go, revanche |
+| `poker/preflop.py` | Classement des 169 mains de départ, fourchettes, calcul des chances |
+| `poker/review.py` | Review : rejoue chaque main et note les cas clairs. Tous les seuils sont en haut du fichier |
+| `poker/bots.py` | Stratégie et styles des bots ajoutés depuis l'interface |
+| `poker/limits.py` | Compteurs des freins contre les abus |
+| `poker/server.py` | Serveur web, messages, freins contre les abus, en-têtes de sécurité |
 | `static/` | Interface (HTML, CSS, JavaScript) |
-| `tests/` | Tests du moteur et du serveur |
+| `tests/` | Tests du moteur, du serveur, de la review et des bots |
 | `bots.py` | Bots externes, pour tester le réseau |
+| `Dockerfile`, `docker-compose.yml`, `deploy/` | Mise en ligne, voir [DEPLOIEMENT.md](DEPLOIEMENT.md) |
 
 Commence par lire `cards.py`, puis `engine.py`.
 
-## Limites de la V0
+## Limites de la V1
 
-- Les tables sont gardées en mémoire : elles disparaissent si le serveur s'arrête, et une heure après le départ du dernier joueur.
+- Les tables sont gardées en mémoire : elles disparaissent si le serveur s'arrête, et une heure après le départ du dernier joueur (10 minutes s'il ne restait que des bots).
 - Le serveur doit tourner en un seul processus.
+- Pas de comptes : un joueur est reconnu par son navigateur, le temps de la partie.
 - L'âge est déclaré par le joueur, sans vérification.
-- Les blinds restent à 10 / 20. Les blinds qui montent arrivent avec le sit and go.
 - La limite de temps réglable et le choix des notifications ne sont pas faits. La pause est proposée après 2 heures.
-- Un joueur qui quitte la table n'apparaît pas dans le résumé.
-- En Wi-Fi local, la connexion n'est pas chiffrée. Utilise HTTPS dès que le jeu est accessible sur Internet.
+- La review ne note que les cas clairs. Les chances de gagner sont estimées par tirages au hasard, contre les mains que l'adversaire a probablement : ce sont des estimations.
+- En Wi-Fi local, la connexion n'est pas chiffrée. Sur Internet, passe par [DEPLOIEMENT.md](DEPLOIEMENT.md), qui active le HTTPS.
 
 ## Le projet
 
@@ -70,8 +77,8 @@ Commence par lire `cards.py`, puis `engine.py`.
 
 | Mode | Joueurs | Principe | Version |
 | --- | --- | --- | --- |
-| Partie libre | 2 à 9 | Recharge gratuite de jetons, fin décidée par l'hôte | V0 |
-| Sit and go | 2 à 9 | Départ quand la table est pleine ou lancé par l'hôte, blinds qui montent, 20 à 30 minutes | V1 |
+| Partie libre | 2 à 9 | Recharge gratuite de jetons, fin décidée par l'hôte, blinds fixes ou qui montent | V0, blinds qui montent en V1 |
+| Sit and go | 2 à 9 | Départ quand la table est pleine ou lancé par l'hôte, blinds qui montent (Hyper 3 min, Turbo 5 min, Normal 10 min par niveau), pas de recharge | V1 |
 | 2 contre 2 | 4 | Cartes de l'allié visibles, tapis commun, 5 meilleures cartes parmi 9 | V2 |
 | Blind Bluff (nom provisoire) | 2 à 6 | Deux cartes : une que tu es seul à voir, une que tous voient sauf toi | V2 |
 | Tournois | Plusieurs tables | Un par jour à 21 h 30, puis 3 (13 h, 18 h et 21 h 30) une fois le premier rempli sans bots | V2 |
@@ -87,7 +94,7 @@ Durées estimées pour une personne seule, à temps partiel.
 | V2 : coach et compétition | Comptes, entraîneur, review détaillée, niveaux et surnoms, 2 contre 2, Blind Bluff, tournois, saisons | 17 à 24 semaines |
 | V3 : fun et revenus | Skins, emotes spéciales, animations évolutives, vocal, abonnement, stores | 6 à 9 semaines |
 
-La V1 démarre si au moins 1 groupe de test sur 2 relance une partie de la V0 dans les 7 jours.
+Les soirées de test ne sont plus un préalable : la V1 a été faite sans les attendre.
 
 ### Tâches de la V0
 
@@ -116,8 +123,37 @@ La V1 démarre si au moins 1 groupe de test sur 2 relance une partie de la V0 da
 
 **Test**
 
-- [ ] Mise en ligne en HTTPS
-- [ ] 3 soirées de jeu avec 2 groupes différents
+- [ ] Mise en ligne en HTTPS : tout est prêt, voir [DEPLOIEMENT.md](DEPLOIEMENT.md)
+- [ ] 3 soirées de jeu avec 2 groupes différents (plus un préalable)
+
+### Tâches de la V1
+
+**Jeu**
+
+- [x] Sit and go : départ quand la table est pleine, places et classement, pas de recharge
+- [x] Blinds qui montent sur 24 niveaux, 3 vitesses, ante payé par la grosse blind à partir du niveau 7
+- [x] Blinds qui montent en option dans la partie libre
+- [x] Réserve de temps : 30 secondes, +5 toutes les 10 mains, 60 au plus
+- [x] Mode spectateur, avec une place libre à prendre en partie libre
+- [x] Réactions rapides, avec un réglage pour masquer celles des autres
+- [x] Bots crédibles, avec 4 styles
+
+**Interface**
+
+- [x] Nouvelle table : jetons, animations de distribution et de pot, sons
+- [x] Boutons de mise : en BB avant le flop, ¼ ⅓ ½ ⅔ ¾ du pot après, multiples face à une mise
+- [x] Pré-actions : choisir son coup avant son tour
+
+**Review**
+
+- [x] Cas clairs : ouvertures selon la place, tapis ou couche, très bonnes mains, tapis à payer, tirages
+- [x] Meilleur coup, erreur à travailler et moment clé, après la partie
+
+**En ligne**
+
+- [x] Freins contre les abus : créations de tables, codes faux et connexions par adresse, messages par connexion
+- [x] En-têtes de sécurité, taille des messages limitée
+- [x] Image Docker, Caddy pour le HTTPS et guide de mise en ligne
 
 ## Technique
 
@@ -126,6 +162,7 @@ La V1 démarre si au moins 1 groupe de test sur 2 relance une partie de la V0 da
 | Serveur | Python, FastAPI, WebSockets |
 | Interface | HTML, CSS, JavaScript, pensée d'abord pour le mobile |
 | Données | En mémoire, puis PostgreSQL à partir des comptes (V2) |
+| Mise en ligne | Docker, Caddy (certificat HTTPS automatique) |
 
 ### Principes à respecter
 
@@ -146,7 +183,16 @@ La V1 démarre si au moins 1 groupe de test sur 2 relance une partie de la V0 da
 
 La review apparaît après la partie et n'utilise pas les cartes adverses. Les notes sont des estimations : Brillant, Meilleur, Très bon / Bon, Imprécision, Erreur, Gaffe.
 
-En V1, seuls les cas clairs sont notés : mains de départ, tapis et cote du pot. Les autres décisions affichent « non noté ». La review montre d'abord le meilleur coup, puis une seule erreur à travailler.
+En V1, seuls les cas clairs sont notés :
+
+- l'ouverture quand personne n'est encore entré, selon la place ;
+- tapis ou couche avec moins de 12 grosses blinds ;
+- les très bonnes mains face à une relance ;
+- payer ou non un tapis, selon la cote et les mains que l'adversaire a probablement ;
+- les tirages au flop et à la turn, selon les outs et la cote ;
+- se coucher alors que le check était gratuit.
+
+Les autres décisions ne sont pas notées. La review montre d'abord le meilleur coup, puis une seule erreur à travailler, et le moment clé : la main qui a le plus fait bouger ton tapis. Chaque joueur reçoit seulement la sienne.
 
 Les niveaux (Débutant, Initié, Régulier, Solide, Expert, Maître) attendent que la review soit jugée fiable. Le 2 contre 2 et Blind Bluff n'y comptent pas.
 
