@@ -2,7 +2,7 @@
 
 > Nom provisoire. Application de poker privée et gratuite, avec une review de chaque partie inspirée des échecs en ligne.
 
-**Statut : V1 terminée**, sur la branche locale `v1`. La V2 et la V3 décrites plus bas ne sont pas encore codées.
+**Statut : V1 terminée, V2 commencée**, sur la branche locale `v1`. La V2 a pour l'instant l'entraîneur ; la V3 n'est pas commencée.
 
 ## Lancer le jeu
 
@@ -20,6 +20,8 @@ Sous Windows, remplace les deux premières lignes par `py -m venv .venv` et `.ve
 Ouvre `http://localhost:8000`, crée une table et partage le lien. Les téléphones doivent être sur le même Wi-Fi que l'ordinateur. S'ils n'arrivent pas à se connecter, autorise Python dans le pare-feu.
 
 **Essayer tout seul :** crée une table, puis touche « Ajouter un bot » dans le salon. Pendant la partie, l'hôte peut aussi en ajouter ou en retirer depuis le Menu. Chaque bot a un style (solide, prudent, agressif ou curieux) : il ouvre selon sa place, joue tapis ou couche quand il lui reste peu de jetons et estime ses chances sans jamais voir les cartes des autres. En partie libre, les bots reprennent des jetons gratuits quand ils n'en ont plus. Ils ne jouent jamais sans au moins un humain présent.
+
+**S'entraîner :** depuis l'accueil, « S'entraîner seul » propose des exercices courts : ouvrir ou se coucher, tapis ou couche, payer un tapis, tirage contre un tapis et compter les outs. Chaque réponse est notée avec les règles de la review, et la progression reste sur l'appareil.
 
 **Mettre le jeu en ligne :** suis [DEPLOIEMENT.md](DEPLOIEMENT.md) (Docker, HTTPS automatique avec Caddy).
 
@@ -46,11 +48,12 @@ python -m pytest
 | `poker/room.py` | Table privée : joueurs, spectateurs, minuteur, sit and go, revanche |
 | `poker/preflop.py` | Classement des 169 mains de départ, fourchettes, calcul des chances |
 | `poker/review.py` | Review : rejoue chaque main et note les cas clairs. Tous les seuils sont en haut du fichier |
+| `poker/trainer.py` | Entraîneur : situations tirées au hasard, notées par la review |
 | `poker/bots.py` | Stratégie et styles des bots ajoutés depuis l'interface |
 | `poker/limits.py` | Compteurs des freins contre les abus |
 | `poker/server.py` | Serveur web, messages, freins contre les abus, en-têtes de sécurité |
 | `static/` | Interface (HTML, CSS, JavaScript) |
-| `tests/` | Tests du moteur, du serveur, de la review et des bots |
+| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur et des bots |
 | `bots.py` | Bots externes, pour tester le réseau |
 | `Dockerfile`, `docker-compose.yml`, `deploy/` | Mise en ligne, voir [DEPLOIEMENT.md](DEPLOIEMENT.md) |
 
@@ -154,6 +157,19 @@ Les soirées de test ne sont plus un préalable : la V1 a été faite sans les a
 - [x] Freins contre les abus : créations de tables, codes faux et connexions par adresse, messages par connexion
 - [x] En-têtes de sécurité, taille des messages limitée
 - [x] Image Docker, Caddy pour le HTTPS et guide de mise en ligne
+
+### Tâches de la V2
+
+Sans abonnement pour l'instant.
+
+- [x] Entraîneur : 5 thèmes, notés par la review, progression gardée sur l'appareil
+- [ ] Review détaillée
+- [ ] Comptes
+- [ ] Niveaux et surnoms
+- [ ] 2 contre 2
+- [ ] Blind Bluff
+- [ ] Tournois
+- [ ] Saisons
 
 ## Technique
 

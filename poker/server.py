@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import trainer
 from .engine import PokerError
 from .limits import Bucket, Window
 from .room import Room, check_settings, new_code
@@ -28,6 +29,7 @@ CREATIONS = Window(10, 10 * 60)  # 10 tables créées toutes les 10 minutes
 WRONG_CODES = Window(20, 10 * 60)  # 20 codes faux toutes les 10 minutes
 MAX_SOCKETS_PER_IP = 20  # connexions ouvertes en même temps
 MESSAGE_RATE, MESSAGE_BURST = 5, 20  # messages par seconde en moyenne, et d'un coup
+EXERCISES = Window(300, 10 * 60)  # exercices de l'entraîneur toutes les 10 minutes
 
 # Défense en profondeur : la page ne charge que ses propres fichiers.
 SECURITY_HEADERS = {
@@ -60,6 +62,7 @@ def clean_rooms():
             del rooms[code]
     CREATIONS.prune()
     WRONG_CODES.prune()
+    EXERCISES.prune()
 
 
 async def clean_forever():
@@ -129,6 +132,23 @@ async def lan(request: Request):
     if client_ip(request) not in ("127.0.0.1", "::1"):
         return {"address": None}
     return {"address": lan_address()}
+
+
+@app.get("/api/train")
+async def train_themes():
+    return {"themes": trainer.themes()}
+
+
+@app.get("/api/train/{theme}")
+async def train(theme: str, request: Request):
+    if theme not in trainer.THEMES and theme != trainer.MIX:
+        raise HTTPException(404, "Ce thème n'existe pas.")
+    ip = client_ip(request)
+    if EXERCISES.full(ip):
+        raise HTTPException(429, "Beaucoup d'exercices d'un coup : fais une petite pause.")
+    EXERCISES.add(ip)
+    # Le calcul des chances prend quelques dizaines de millisecondes : hors de la boucle des tables.
+    return await asyncio.to_thread(trainer.exercise, theme)
 
 
 async def read_message(ws: WebSocket) -> dict:
@@ -220,6 +240,11 @@ async def index():
 
 @app.get("/t/{code}")
 async def invitation(code: str):
+    return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/entrainement")
+async def training_page():
     return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
 

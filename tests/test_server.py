@@ -17,6 +17,7 @@ def client():
     server.rooms.clear()
     server.CREATIONS.reset()
     server.WRONG_CODES.reset()
+    server.EXERCISES.reset()
     server.sockets_per_ip.clear()
     with TestClient(server.app) as test_client:
         yield test_client

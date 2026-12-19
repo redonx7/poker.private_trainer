@@ -10,6 +10,7 @@ autres décisions sont « non notées ». Les notes restent des estimations.
 
 import random
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from .cards import Card, best_hand
 from .preflop import (
@@ -389,18 +390,25 @@ def _judge_facing_raise(spot):
     return None
 
 
-def _shove_range(shover_bb: float):
+def shove_range(shover_bb: float) -> int:
+    """La part des mains (en %) qu'on prête à un joueur qui fait tapis avec ce nombre de BB."""
     for limit, percent in SHOVE_RANGES:
         if shover_bb <= limit:
             return percent
     return SHOVE_RANGES[-1][1]
 
 
+@lru_cache(maxsize=512)
+def _all_in_equity(cards: tuple, percent: int, seed: int, samples: int) -> float:
+    """Les chances de la main contre un tapis. Gardées en mémoire : l'entraîneur note
+    plusieurs choix pour la même situation."""
+    return equity_vs_range(list(cards), top(percent), samples=samples, rng=random.Random(seed))
+
+
 def _judge_all_in_preflop(spot):
     """Face à un tapis avant le flop, seul contre le joueur à tapis : suivre ou se coucher."""
-    percent = _shove_range(spot.shover_bb)
-    rng = random.Random(spot.seed)
-    equity = equity_vs_range(spot.cards, top(percent), samples=EQUITY_SAMPLES, rng=rng)
+    percent = shove_range(spot.shover_bb)
+    equity = _all_in_equity(tuple(spot.cards), percent, spot.seed, EQUITY_SAMPLES)
     needed = spot.to_call / (spot.pot + spot.to_call)
     hand = spot.hand_class
     facts = (f"Il te fallait {_pct(needed)} de chances de gagner. Contre les mains qui font tapis "
@@ -423,12 +431,12 @@ def _judge_all_in_preflop(spot):
     return None
 
 
-def outs(hole, board) -> int:
+def out_cards(hole, board) -> list[str]:
     """Les cartes qui donnent au joueur une quinte ou une couleur grâce à ses propres cartes."""
     seen = set(hole) | set(board)
     hole_cards = [Card.from_code(code) for code in hole]
     board_cards = [Card.from_code(code) for code in board]
-    count = 0
+    found = []
     for code in DECK:
         if code in seen:
             continue
@@ -439,8 +447,12 @@ def outs(hole, board) -> int:
         shared = board_cards + [card]
         if len(shared) >= 5 and best_hand(shared)[0] >= mine:
             continue  # le tableau seul fait déjà aussi bien : tout le monde l'a
-        count += 1
-    return count
+        found.append(code)
+    return found
+
+
+def outs(hole, board) -> int:
+    return len(out_cards(hole, board))
 
 
 def _made_hand(spot) -> bool:

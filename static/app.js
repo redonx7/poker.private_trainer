@@ -93,6 +93,8 @@ const ICONS = {
   history: "M9 6.5h11M9 12h11M9 17.5h11M4.5 6.5h.01M4.5 12h.01M4.5 17.5h.01",
   close: "M6 6l12 12M18 6L6 18",
   eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6z",
+  back: "M15 5l-7 7 7 7",
+  next: "M9 5l7 7-7 7",
 };
 const icon = (name, size = 22) => svg("svg", { viewBox: "0 0 24 24", width: size, height: size, "aria-hidden": "true", class: "icon-svg" }, svg("path", { d: ICONS[name] }));
 
@@ -323,7 +325,10 @@ function showHome() {
     h("div", { class: "or" }, "ou"),
     h("form", { class: "stack", onsubmit: join, noValidate: true },
       h("label", {}, "Code de la table", codeInput),
-      h("button", {}, "Rejoindre"))));
+      h("button", {}, "Rejoindre")),
+    h("button", { class: "train-entry", onclick: openTrainer },
+      h("span", {}, h("strong", {}, "S'entraîner seul"), h("span", { class: "small muted" }, "Des exercices courts, notés comme la review.")),
+      icon("next"))));
 }
 
 function showJoin() {
@@ -1344,6 +1349,280 @@ function showReviewDetails() {
   dialog.showModal();
 }
 
+// ---------- Entraîneur ----------
+
+const GOOD_RATINGS = ["brilliant", "best", "great", "good"];
+const TRAIN_RECENT = 50; // réponses gardées pour la précision de chaque thème
+const RANK_ORDER = "AKQJT98765432";
+const STRIP_TEXT = { fold: "couché", hero: "toi", wait: "" };
+let trainer = null; // la séance en cours : thème, exercice, réponse, score
+let themes = null; // la liste des thèmes, demandée une fois au serveur
+
+const bb = (value) => value.toLocaleString("fr-FR", { maximumFractionDigits: 1 });
+
+function progress(theme) {
+  try {
+    return JSON.parse(store.get(`train-${theme}`)) || { done: 0, recent: [] };
+  } catch {
+    return { done: 0, recent: [] };
+  }
+}
+
+function saveProgress(theme, right) {
+  const saved = progress(theme);
+  saved.done += 1;
+  saved.recent = [...saved.recent, right ? 1 : 0].slice(-TRAIN_RECENT);
+  store.set(`train-${theme}`, JSON.stringify(saved));
+}
+
+function progressText(theme) {
+  const { done, recent } = progress(theme);
+  if (!done) return "Pas encore commencé";
+  const rate = Math.round((100 * recent.reduce((sum, value) => sum + value, 0)) / recent.length);
+  return `${plural(done, "exercice")} · ${rate} % de bonnes réponses`;
+}
+
+function openTrainer() {
+  history.pushState({ trainer: true }, "", "/entrainement");
+  showTrainer();
+}
+
+function leaveTrainer() {
+  trainer = null;
+  if (history.state?.trainer) {
+    history.back(); // popstate ramène à l'accueil
+  } else {
+    history.replaceState(null, "", "/");
+    showHome();
+  }
+}
+
+async function loadThemes() {
+  if (!themes) {
+    const response = await fetch("/api/train");
+    if (!response.ok) throw new Error("Le serveur ne répond pas");
+    themes = (await response.json()).themes;
+  }
+  return themes;
+}
+
+function trainHead(title, back, label, score = null) {
+  return h("header", { class: "train-head" },
+    h("button", { class: "icon", "aria-label": label, onclick: back }, icon("back")),
+    h("h1", {}, title),
+    score);
+}
+
+function showTrainer() {
+  trainer = null;
+  const adult = store.get("adult") === "1";
+  const consent = h("input", { type: "checkbox", required: true, checked: adult });
+  const start = (theme) => {
+    if (!consent.reportValidity()) return;
+    store.set("adult", "1");
+    startTraining(theme);
+  };
+  const list = h("div", { class: "stack" }, h("p", { class: "muted" }, "Chargement des thèmes…"));
+  app.replaceChildren(h("div", { class: "page trainer" },
+    trainHead("Entraînement", leaveTrainer, "Retour à l'accueil"),
+    h("p", { class: "muted" }, "Des situations tirées au hasard, notées avec les mêmes règles que la review. Seuls les cas clairs sont proposés."),
+    !adult && h("label", { class: "check" }, consent, h("span", {}, "J'ai 18 ans ou plus. Je sais que les jetons sont fictifs et ne valent rien.")),
+    list));
+  loadThemes().then((found) => {
+    list.replaceChildren(
+      h("ul", { class: "themes" }, found.map((theme) => h("li", {},
+        h("button", { class: "theme", onclick: () => start(theme.key) },
+          h("strong", {}, theme.title),
+          h("span", { class: "small muted" }, theme.text),
+          h("span", { class: "small progress" }, progressText(theme.key)))))),
+      h("button", { class: "main", onclick: () => start("melange") }, "Tout mélanger"),
+      h("p", { class: "small muted" }, "Ta progression reste sur cet appareil."));
+  }).catch(() => {
+    list.replaceChildren(h("p", { class: "muted" }, "Le serveur ne répond pas."), h("button", { onclick: showTrainer }, "Réessayer"));
+  });
+}
+
+function fetchExercise(theme) {
+  const pending = fetch(`/api/train/${theme}`).then(async (response) => {
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || "Le serveur ne répond pas");
+    return data;
+  });
+  pending.catch(() => {}); // l'erreur sera montrée quand on attendra cet exercice
+  return pending;
+}
+
+function startTraining(theme) {
+  trainer = { theme, exercise: null, next: null, picked: null, shown: null, error: null, right: 0, total: 0 };
+  nextExercise();
+}
+
+async function nextExercise() {
+  const session = trainer;
+  if (!session) return;
+  const pending = session.next || fetchExercise(session.theme);
+  Object.assign(session, { next: null, exercise: null, picked: null, shown: null, error: null });
+  renderExercise();
+  try {
+    const exercise = await pending;
+    if (trainer !== session) return;
+    session.exercise = exercise;
+    session.next = fetchExercise(session.theme); // la suivante se prépare pendant que tu réfléchis
+    renderExercise();
+  } catch (error) {
+    if (trainer !== session) return;
+    session.error = error.message || "Le serveur ne répond pas";
+    renderExercise();
+  }
+}
+
+function pick(key) {
+  const session = trainer;
+  if (!session?.exercise) return;
+  const first = session.picked === null;
+  if (first) {
+    session.picked = key;
+    const option = session.exercise.options.find((o) => o.key === key);
+    const right = GOOD_RATINGS.includes(option.verdict.rating);
+    session.total += 1;
+    if (right) session.right += 1;
+    saveProgress(session.exercise.theme, right);
+    if (right) sounds.win();
+    else sounds.fold();
+  }
+  session.shown = key;
+  renderExercise(first);
+}
+
+function handClass([a, b]) {
+  const order = "23456789TJQKA";
+  const [high, low] = order.indexOf(a[0]) >= order.indexOf(b[0]) ? [a, b] : [b, a];
+  if (high[0] === low[0]) return high[0] + low[0];
+  return high[0] + low[0] + (high[1] === low[1] ? "s" : "o");
+}
+
+function seatStrip(seats) {
+  return h("ol", { class: "seats-strip", "aria-label": "Ordre de parole" }, seats.map((seat) =>
+    h("li", { class: `strip-${seat.state}`, title: seat.state === "shove" ? "Tapis" : "" },
+      h("b", {}, seat.name),
+      h("span", {}, seat.amount !== null ? `${bb(seat.amount)} BB` : STRIP_TEXT[seat.state]))));
+}
+
+function optionButton(option) {
+  const session = trainer;
+  const answered = session.picked !== null;
+  const classes = ["option"];
+  if (answered) classes.push("rated", `r-${option.verdict.rating}`);
+  if (option.key === session.picked) classes.push("picked");
+  if (answered && option.key === session.shown) classes.push("shown");
+  return h("button", { class: classes.join(" "), onclick: () => pick(option.key) },
+    h("span", {}, option.label),
+    answered && badge(option.verdict.rating));
+}
+
+function verdictCard(option, picked) {
+  const { verdict } = option;
+  return h("article", { class: `decision r-${verdict.rating}` },
+    h("header", {}, h("span", { class: "small muted" }, `${picked ? "Ton choix" : "Autre choix"} · ${option.label}`), badge(verdict.rating)),
+    h("h3", {}, verdict.title),
+    h("p", {}, verdict.text),
+    verdict.advice && h("p", { class: "advice" }, verdict.advice));
+}
+
+function oddsBars({ equity, needed }) {
+  const row = (label, value, extra) => h("div", { class: `odds-row ${extra}` },
+    h("span", { class: "small" }, label),
+    h("span", { class: "odds-bar" }, h("i", { style: `width: ${Math.round(value * 100)}%` })),
+    h("strong", { class: "small" }, `${Math.round(value * 100)} %`));
+  return h("div", { class: "odds", "aria-label": "Tes chances et le prix à payer" },
+    row("Tes chances", equity, equity >= needed ? "up" : "down"),
+    row("Il te fallait", needed, "need"));
+}
+
+function outsList(outs) {
+  return h("div", { class: "outs" },
+    h("p", { class: "small muted" }, `Tes outs : ${plural(outs.length, "carte")}`),
+    h("div", { class: "out-cards" }, outs.map((c) => card(c, "mini"))));
+}
+
+function rangeGrid(range, hero) {
+  const inRange = new Set(range.hands);
+  const cells = [];
+  for (let i = 0; i < 13; i++) {
+    for (let j = 0; j < 13; j++) {
+      const [a, b] = [RANK_ORDER[i], RANK_ORDER[j]];
+      const hand = i === j ? a + b : i < j ? `${a}${b}s` : `${b}${a}o`;
+      cells.push(h("span", { class: `cell${inRange.has(hand) ? " in" : ""}${hand === hero ? " hero" : ""}` }, hand));
+    }
+  }
+  return h("figure", { class: "range" },
+    h("figcaption", { class: "small" }, h("strong", {}, range.title), ` · ${bb(range.share)} % des mains. Ta main, ${hero}, est entourée.`),
+    h("div", { class: "grid13", role: "img", "aria-label": `${range.title} : ${range.hands.join(", ")}` }, cells));
+}
+
+function renderExercise(firstAnswer = false) {
+  const session = trainer;
+  if (!session) return;
+  const exercise = session.exercise;
+  const theme = themes?.find((t) => t.key === session.theme);
+  const title = session.theme === "melange" ? "Tout mélangé" : theme?.title || exercise?.title || "Entraînement";
+  const score = session.total > 0 && h("span", { class: "score", "aria-label": "Bonnes réponses de la séance" }, `${session.right} / ${session.total}`);
+  const head = trainHead(title, showTrainer, "Retour aux thèmes", score);
+  if (session.error) {
+    app.replaceChildren(h("div", { class: "page trainer" }, head,
+      h("p", { class: "muted" }, session.error),
+      h("button", { class: "main", onclick: nextExercise }, "Réessayer")));
+    return;
+  }
+  if (!exercise) {
+    app.replaceChildren(h("div", { class: "page trainer" }, head, h("p", { class: "muted" }, "Préparation de la situation…")));
+    return;
+  }
+  const answered = session.picked !== null;
+  const shown = answered && exercise.options.find((o) => o.key === session.shown);
+  const next = answered && h("button", { class: "main", onclick: nextExercise }, "Exercice suivant");
+  const verdict = shown && verdictCard(shown, shown.key === session.picked);
+  const { numbers } = exercise;
+  app.replaceChildren(h("div", { class: "page trainer" },
+    head,
+    session.theme === "melange" && h("p", { class: "small muted theme-name" }, exercise.title),
+    exercise.seats && seatStrip(exercise.seats),
+    h("div", { class: "train-felt" },
+      exercise.board.length > 0 && h("div", { class: "cards train-board" }, exercise.board.map((c) => card(c))),
+      h("div", { class: "cards train-hand" }, exercise.cards.map((c) => card(c)))),
+    numbers && h("p", { class: "small muted numbers" },
+      `Ton tapis ${bb(numbers.stack)} BB · Pot ${bb(numbers.pot)} BB · À payer ${bb(numbers.to_call)} BB`),
+    h("p", { class: "question" }, exercise.question),
+    h("div", { class: `answers n${exercise.options.length}` }, exercise.options.map(optionButton)),
+    answered && h("p", { class: "small muted" }, "Touche un autre choix pour voir sa note."),
+    verdict,
+    next,
+    answered && exercise.facts.needed !== undefined && oddsBars(exercise.facts),
+    answered && exercise.outs && outsList(exercise.outs),
+    answered && exercise.range && rangeGrid(exercise.range, handClass(exercise.cards))));
+  if (firstAnswer) {
+    next.focus({ preventScroll: true });
+    verdict.scrollIntoView({ block: "nearest", behavior: reducedMotion ? "auto" : "smooth" });
+  }
+}
+
+// Au clavier : 1, 2, 3… pour choisir, flèche droite pour l'exercice suivant.
+document.addEventListener("keydown", (event) => {
+  if (!trainer?.exercise || event.altKey || event.ctrlKey || event.metaKey) return;
+  const option = trainer.exercise.options[Number(event.key) - 1];
+  if (option && trainer.picked === null) pick(option.key);
+  else if (event.key === "ArrowRight" && trainer.picked !== null) nextExercise();
+});
+
+addEventListener("popstate", () => {
+  if (code) return; // en partie, l'adresse ne change pas l'écran
+  if (location.pathname === "/entrainement") showTrainer();
+  else {
+    trainer = null;
+    showHome();
+  }
+});
+
 // ---------- Résumé de soirée ----------
 
 const formatDate = (when) => new Date(when).toLocaleString("fr-FR", { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
@@ -1470,6 +1749,8 @@ if (invitation) {
   code = invitation[1].toUpperCase();
   if (store.get(`token-${code}`)) connect();
   else showJoin();
+} else if (location.pathname === "/entrainement") {
+  showTrainer();
 } else {
   showHome();
 }

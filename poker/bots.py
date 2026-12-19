@@ -18,10 +18,10 @@ from .review import (
     PREMIUM,
     PUSH_PERCENT,
     SHORT_STACK,
-    SHOVE_RANGES,
     STRONG,
     VERY_SHORT,
     outs,
+    shove_range,
     spots,
 )
 
@@ -49,7 +49,6 @@ TIGHTER = {"MP": "EP", "HJ": "MP", "CO": "HJ", "BTN": "CO", "SB": "CO", "HU": "B
 LOOSER = {"EP": "MP", "MP": "HJ", "HJ": "CO", "CO": "BTN", "BTN": "HU", "SB": "BTN"}
 SAMPLES = 150  # tirages pour estimer ses chances après le flop
 ALL_IN_SAMPLES = 300  # tirages face à un tapis avant le flop
-SHOVE_PERCENT = SHOVE_RANGES  # les mains qu'on prête à un tapis, selon sa taille en BB
 RAISE_PERCENT = 20  # les mains qu'on prête à une relance qu'on ne peut payer qu'à tapis
 ISOLATE_PERCENT = 12  # grosse blind : relance derrière des joueurs entrés pour pas cher
 RESHOVE_PERCENT = 8  # petit tapis : renvoyer tapis sur une relance
@@ -106,10 +105,6 @@ def _opens(hand: str, position: str, style: dict) -> bool:
     return hand in OPEN_RANGES.get(position, OPEN_RANGES["BTN"])
 
 
-def _shove_percent(shover_bb: float) -> int:
-    return next(percent for limit, percent in SHOVE_PERCENT if shover_bb <= limit)
-
-
 def _preflop(table, spot, legal, style, rng):
     hand, position, big = spot.hand_class, spot.position, spot.big
     to_call = legal["call"]
@@ -119,7 +114,7 @@ def _preflop(table, spot, legal, style, rng):
     # Payer finirait les mises (tapis adverse, ou le sien) : il suit si ses
     # chances dépassent le prix à payer.
     if spot.no_more_betting and to_call:
-        percent = _shove_percent(spot.shover_bb) if spot.shover_bb is not None else RAISE_PERCENT
+        percent = shove_range(spot.shover_bb) if spot.shover_bb is not None else RAISE_PERCENT
         equity = equity_vs_range(spot.cards, top(percent), samples=ALL_IN_SAMPLES, rng=rng)
         needed = to_call / (spot.pot + to_call)
         return ("call", 0) if equity >= needed + style["call"] else ("fold", 0)
