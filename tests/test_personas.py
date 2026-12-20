@@ -170,3 +170,12 @@ def test_a_won_challenge_is_kept_by_the_account(client):
     store.record_game(data["account"]["id"], {**game, "place": 1, "opponent": "rose"})
     assert client.get("/api/personas", headers=headers).json()["beaten"] == ["rose"]
     assert client.get("/api/account", headers=headers).json()["beaten"] == ["rose"]
+
+
+def test_every_persona_reacts_with_a_real_emote():
+    from poker import cosmetics
+    from poker.room import EMOTES
+    for persona in personas.PERSONAS:
+        assert set(persona.emotes) == {"win", "lose"}
+        for emote in persona.emotes.values():
+            assert emote in EMOTES or emote in cosmetics.SPECIAL_EMOTES

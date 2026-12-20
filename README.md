@@ -58,7 +58,7 @@ python -m pytest
 | `poker/room.py` | Table privée : joueurs, spectateurs, minuteur, sit and go, revanche, équipes et conseils du 2 contre 2 |
 | `poker/preflop.py` | Classement des 169 mains de départ, fourchettes, calcul des chances |
 | `poker/odds.py` | Chances de gagner de chaque main pendant un tapis, carte après carte |
-| `poker/personas.py` | Adversaires de l'entraîneur : personnages, styles de jeu, répliques |
+| `poker/personas.py` | Adversaires de l'entraîneur : personnages, styles de jeu, répliques et réactions |
 | `poker/cosmetics.py` | Avatars dessinés, skins et photos : bornes, éléments à gagner, formats d'image acceptés |
 | `poker/review.py` | Review : rejoue chaque main et note les cas clairs. Tous les seuils sont en haut du fichier |
 | `poker/trainer.py` | Entraîneur : situations tirées au hasard, notées par la review |
@@ -186,7 +186,7 @@ Comme les bots à personnalité des sites d'échecs, mais sans le nom d'un vrai 
 
 - On les défie depuis l'entraînement : un sit and go en tête-à-tête, 1 500 jetons, blinds Turbo. La table démarre dès qu'on s'assoit, et la review note la partie comme les autres.
 - Chaque fiche donne une petite bio, le style réel dont il s'inspire et un conseil pour gagner.
-- Ils parlent un peu : bonjour au début, une réplique après un gros coup gagné ou perdu, le mot de la fin sur le résumé.
+- Ils parlent un peu : bonjour au début, une réplique après un gros coup gagné ou perdu, suivie de leur réaction fétiche (le Baron sort sa 👑, Iris son ⚡), le mot de la fin sur le résumé.
 - Les personnages battus sont cochés : avec un compte, la victoire est gardée dans le bilan ; sans compte, sur l'appareil.
 - L'hôte d'une table peut aussi en asseoir un (message `add_bot` avec `persona`).
 - Leur difficulté a été mesurée en tête-à-tête contre cinq styles de bots, 2 000 mains chacun : Gaston perd environ 100 grosses blinds pour 100 mains, les autres gagnent de 5 à 55. Pour un humain, le niveau dit surtout ce qu'il faut savoir pour les battre.

@@ -39,6 +39,7 @@ class Persona:
     tip: str  # comment le battre
     style: dict
     lines: dict = field(default_factory=dict)
+    emotes: dict = field(default_factory=dict)  # sa réaction après un gros pot gagné (« win ») ou perdu (« lose »)
 
     def public(self) -> dict:
         """Ce que l'interface montre du personnage."""
@@ -52,6 +53,7 @@ class Persona:
 PERSONAS = [
     Persona(
         key="gaston",
+        emotes={"win": "laugh", "lose": "ouch"},
         name="Gaston",
         level=0,
         avatar="1-1-6-2-1-2-0-1-4",
@@ -74,6 +76,7 @@ PERSONAS = [
     ),
     Persona(
         key="rose",
+        emotes={"win": "cool", "lose": "handshake"},
         name="Mamie Rose",
         level=1,
         avatar="0-6-5-1-5-0-1-0-2",
@@ -95,6 +98,7 @@ PERSONAS = [
     ),
     Persona(
         key="jo",
+        emotes={"win": "fire", "lose": "ouch"},
         name="Tonton Jo",
         level=2,
         avatar="3-0-0-2-1-1-0-3-0",
@@ -116,6 +120,7 @@ PERSONAS = [
     ),
     Persona(
         key="kiki",
+        emotes={"win": "laugh", "lose": "wow"},
         name="Kiki",
         level=2,
         avatar="2-9-7-4-1-0-3-0-6",
@@ -139,6 +144,7 @@ PERSONAS = [
     ),
     Persona(
         key="professeur",
+        emotes={"win": "think", "lose": "handshake"},
         name="Le Professeur",
         level=3,
         avatar="1-2-6-5-2-1-2-0-1",
@@ -161,6 +167,7 @@ PERSONAS = [
     ),
     Persona(
         key="nora",
+        emotes={"win": "cool", "lose": "think"},
         name="Nora",
         level=4,
         avatar="4-4-0-5-3-0-0-0-5",
@@ -182,6 +189,7 @@ PERSONAS = [
     ),
     Persona(
         key="baron",
+        emotes={"win": "crown", "lose": "wow"},
         name="Le Baron",
         level=4,
         avatar="2-1-0-1-3-2-4-4-3",
@@ -202,6 +210,7 @@ PERSONAS = [
     ),
     Persona(
         key="iris",
+        emotes={"win": "bolt", "lose": "clap"},
         name="Iris",
         level=5,
         avatar="0-5-3-5-5-0-0-0-7",

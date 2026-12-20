@@ -843,9 +843,12 @@ class Room:
             if abs(change) < BIG_POT * table.big_blind or random.random() > LINE_CHANCE:
                 continue
             self._say_later(member, random.choice(persona.lines["win_big" if change > 0 else "lose_big"]), delay)
+            emote = persona.emotes.get("win" if change > 0 else "lose")
+            if emote:
+                self._say_later(member, emote, delay + EMOTE_GAP, kind="emote")
 
-    def _say_later(self, member: Member, text: str, delay: float):
-        """Une réplique dans la bulle du personnage, un peu plus tard."""
+    def _say_later(self, member: Member, text: str, delay: float, kind: str = "say"):
+        """Une réplique dans la bulle du personnage, ou une réaction, un peu plus tard."""
         try:
             asyncio.get_running_loop()
         except RuntimeError:
@@ -854,7 +857,11 @@ class Room:
         async def say():
             await asyncio.sleep(delay * self.speed)
             if not self.closed and member.pid in self.members:
-                event = {"type": "say", "pid": member.pid, "text": text}
+                if kind == "emote":
+                    event = {"type": "emote", "pid": member.pid, "emote": text,
+                             "special": text in cosmetics.SPECIAL_EMOTES}
+                else:
+                    event = {"type": "say", "pid": member.pid, "text": text}
                 await asyncio.gather(*(self.send(m, event) for m in self._sockets()))
 
         task = asyncio.create_task(say())
