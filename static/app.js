@@ -490,7 +490,7 @@ function lobbyList(players, isHost) {
     h("li", {},
       h("span", { class: "who" }, avatar(p), h("span", {}, p.name + (p.pid === state.me ? " (toi)" : ""),
         p.bot && p.style && h("span", { class: "small muted" }, ` · ${p.style}`),
-        badge(p) && h("span", { class: "badge-line small" }, badge(p)))),
+        levelBadge(p) && h("span", { class: "badge-line small" }, levelBadge(p)))),
       isHost && p.bot
         ? h("button", { class: "plain danger small", "aria-label": `Retirer ${p.name}`, onclick: () => send({ type: "remove_bot", pid: p.pid }) }, "Retirer")
         : h("span", { class: "small muted" }, status(p)))));
@@ -2403,7 +2403,7 @@ function showProfile({ account: me, stats, games, level, titles }) {
 
 // Ce que les autres voient d'un joueur qui a un compte : « la Comète · niveau solide ».
 // Le niveau débutant, celui de tout nouveau compte, n'est pas montré au salon.
-function badge(player) {
+function levelBadge(player) {
   const level = player.level && player.level !== "débutant" && `niveau ${player.level}`;
   return [player.title, level].filter(Boolean).join(" · ");
 }
