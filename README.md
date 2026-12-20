@@ -70,7 +70,7 @@ python -m pytest
 | `poker/limits.py` | Compteurs des freins contre les abus |
 | `poker/server.py` | Serveur web, messages, comptes, freins contre les abus, en-têtes de sécurité |
 | `static/` | Interface (HTML, CSS, JavaScript) |
-| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff, du 2 contre 2, des comptes, des sauvegardes, des tournois, des niveaux et des surnoms, des chances pendant un tapis, des avatars, des skins et des photos, des adversaires de l'entraîneur |
+| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff, du 2 contre 2, des comptes, des sauvegardes, des tournois, des niveaux et des surnoms, des chances pendant un tapis, des avatars, des skins et des photos, des adversaires de l'entraîneur, des noms globaux de l'interface |
 | `bots.py` | Bots externes, pour tester le réseau |
 | `Dockerfile`, `docker-compose.yml`, `deploy/` | Mise en ligne, voir [DEPLOIEMENT.md](DEPLOIEMENT.md) |
 
