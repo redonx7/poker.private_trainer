@@ -2472,7 +2472,8 @@ function showPlayer(player) {
   const persona = player.persona && personaCache?.personas.find((p) => p.key === player.persona);
   if (persona) about = `${persona.bio} Pour gagner : ${persona.tip}`;
   else if (player.persona) {
-    loadPersonas().then(() => dialog.isConnected && (dialog.close(), showPlayer(player))).catch(() => {});
+    // Liste pas encore chargée (page rechargée pendant un défi) : la fiche se complète ensuite, une fois.
+    if (!personaCache) loadPersonas().then(() => dialog.isConnected && (dialog.close(), showPlayer(player))).catch(() => {});
     about = `Un adversaire de l'entraîneur, au style ${player.style}.`;
   } else if (player.bot) about = `Un bot du serveur, au style ${player.style}.`;
   else if (player.level) about = `Niveau ${player.level}`;
