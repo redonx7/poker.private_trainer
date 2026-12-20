@@ -94,6 +94,11 @@ def _straight_high(ranks) -> int:
     mask = 0
     for rank in ranks:
         mask |= 1 << rank
+    return _straight_in(mask)
+
+
+def _straight_in(mask: int) -> int:
+    """La plus haute carte d'une quinte dans ce masque de rangs (bit n = rang n), ou 0."""
     if mask & (1 << 14):
         mask |= 1 << 1  # l'as compte aussi pour 1
     for high in range(14, 4, -1):
@@ -106,42 +111,65 @@ def best_hand(cards) -> tuple:
     """Le meilleur score possible avec 5 cartes parmi celles données (5 à 9).
 
     Donne le même résultat que score_five() sur la meilleure combinaison de
-    5 cartes, mais sans essayer les 21 combinaisons : les bots et la review
-    l'appellent des milliers de fois.
+    5 cartes, mais sans essayer les 21 combinaisons : les bots, la review et
+    les chances d'un tapis l'appellent des dizaines de milliers de fois.
     """
-    counts, suits = {}, {}
+    counts = [0] * 15
+    by_suit = {}
+    mask = 0
     for card in cards:
-        counts[card.rank] = counts.get(card.rank, 0) + 1
-        suits.setdefault(card.suit, []).append(card.rank)
+        rank = card.rank
+        counts[rank] += 1
+        mask |= 1 << rank
+        same = by_suit.get(card.suit)
+        if same is None:
+            by_suit[card.suit] = [rank]
+        else:
+            same.append(rank)
 
-    flush = next((sorted(r, reverse=True) for r in suits.values() if len(r) >= 5), None)
-    if flush:
-        high = _straight_high(flush)
-        if high:
-            return (8, (high,))
+    flush = None
+    for ranks in by_suit.values():
+        if len(ranks) >= 5:
+            flush = sorted(ranks, reverse=True)
+            high = _straight_high(flush)
+            if high:
+                return (8, (high,))
+            break  # 9 cartes au plus : une seule couleur peut en avoir 5
 
-    # Les rangs groupés : d'abord les plus répétés, puis les plus hauts.
-    groups = sorted(counts.items(), key=lambda g: (g[1], g[0]), reverse=True)
-    top, top_count = groups[0]
-    others = sorted((rank for rank in counts if rank != top), reverse=True)
-    if top_count == 4:
-        return (7, (top, others[0]))
-    if top_count == 3 and groups[1][1] >= 2:
-        return (6, (top, groups[1][0]))
+    # Les rangs par nombre d'exemplaires, du plus haut au plus bas.
+    quads, trips, pairs, singles = [], [], [], []
+    for rank in range(14, 1, -1):
+        count = counts[rank]
+        if count == 1:
+            singles.append(rank)
+        elif count == 2:
+            pairs.append(rank)
+        elif count == 3:
+            trips.append(rank)
+        elif count == 4:
+            quads.append(rank)
+
+    if quads:
+        top = quads[0]
+        return (7, (top, max(rank for rank in range(14, 1, -1) if counts[rank] and rank != top)))
+    if trips and (len(trips) > 1 or pairs):
+        # Le full : le plus haut brelan, puis la plus haute paire possible, brelan compris.
+        top = trips[0]
+        return (6, (top, max([*trips[1:], *pairs])))
     if flush:
         return (5, tuple(flush[:5]))
-    high = _straight_high(counts)
+    high = _straight_in(mask)
     if high:
         return (4, (high,))
-    if top_count == 3:
-        return (3, (top, *others[:2]))
-    if top_count == 2 and groups[1][1] == 2:
-        second = groups[1][0]
-        kicker = max(rank for rank in counts if rank not in (top, second))
+    if trips:
+        return (3, (trips[0], *singles[:2]))
+    if len(pairs) >= 2:
+        top, second = pairs[0], pairs[1]
+        kicker = max(rank for rank in range(14, 1, -1) if counts[rank] and rank not in (top, second))
         return (2, (top, second, kicker))
-    if top_count == 2:
-        return (1, (top, *others[:3]))
-    return (0, tuple(sorted(counts, reverse=True)[:5]))
+    if pairs:
+        return (1, (pairs[0], *singles[:3]))
+    return (0, tuple(singles[:5]))
 
 
 def best_five(cards) -> list:

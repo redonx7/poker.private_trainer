@@ -19,8 +19,10 @@ from .cards import SUITS, Card, best_hand
 EXACT_LIMIT = 2000  # au-delà de ce nombre de tableaux possibles, on tire au hasard
 # Mains évaluées par les tirages au hasard : avant le flop, les chiffres les plus
 # regardés (As contre Rois…), donc plus de tirages ; pendant le flop, moins.
-PREFLOP_BUDGET = 40000  # 20 000 tirages à deux joueurs : à 0,3 % près
-BUDGET = 12000
+# Le calcul doit être prêt avant la première carte du flop, moins d'une seconde
+# après le tapis, même sur un petit serveur.
+PREFLOP_BUDGET = 24000  # 12 000 tirages à deux joueurs : à 0,4 % près, l'écran arrondit à l'unité
+BUDGET = 8000  # le flop qui sort carte par carte : 1 ou 2 cartes posées
 
 DECK = [Card(rank, suit) for rank in range(2, 15) for suit in SUITS]
 

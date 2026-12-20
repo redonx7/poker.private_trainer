@@ -481,3 +481,24 @@ def test_no_runout_when_players_check_to_the_end():
     while table.hand_running:
         table.act(table.turn, "check")
     assert table.result["runout_from"] is None
+
+
+@pytest.mark.parametrize("count", [5, 6, 7, 8, 9])
+def test_the_fast_evaluator_agrees_with_trying_every_five_cards(count):
+    # 8 et 9 cartes : une équipe du 2 contre 2 (4 cartes) avec le tableau.
+    rng = random.Random(count)
+    deck = [Card(rank, suit) for rank in range(2, 15) for suit in "cdhs"]
+    for _ in range(3000):
+        cards = rng.sample(deck, count)
+        assert best_hand(cards) == max(score_five(five) for five in combinations(cards, 5))
+
+
+@pytest.mark.parametrize("cards, expected", [
+    # Deux brelans et une paire plus haute : le full prend la paire la plus haute.
+    ("7c 7d 7h 4c 4d 4h Qd Qh Ks", (6, (7, 12))),
+    ("3c 6c 6d 6h Jc Jd Js Qc Qh", (6, (11, 12))),
+    ("9c 9d 9h 9s 8c 8d 8h 8s Ah", (7, (9, 14))),
+    ("5h 4h 3h 2h Ah Kh 9c", (8, (5,))),
+])
+def test_rare_hands_of_two_against_two(cards, expected):
+    assert best_hand([Card.from_code(code) for code in cards.split()]) == expected

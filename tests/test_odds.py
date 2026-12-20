@@ -85,7 +85,7 @@ async def all_in(room, members):
         await room.handle(member, {"type": "action", **action, "turn_id": room.turn_id})
 
 
-async def odds_sent(socket, tries=200):
+async def odds_sent(socket, tries=400):
     for _ in range(tries):
         for message in reversed(socket.sent):
             result = message.get("table", {}).get("result") if message.get("type") == "state" else None
