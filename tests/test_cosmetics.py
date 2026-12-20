@@ -1,0 +1,109 @@
+"""Avatars dessinés : bornes des traits, traits à gagner, compte, joueurs sans compte et tables."""
+
+import pytest
+from fastapi.testclient import TestClient
+
+from poker import accounts as accounts_module
+from poker import cosmetics, server
+from poker.accounts import AccountError, Accounts
+
+GAME = {"game": "holdem", "mode": "sng", "hands": 60, "net": 0, "place": 1, "players": 4, "accuracy": None}
+FREE = "2-3-1-1-0-0-1-2-4"
+CROWN = "2-3-1-1-0-0-0-6-4"  # couronne : surnom la Couronne
+TOP_HAT = "2-3-1-1-0-0-0-4-4"  # haut-de-forme : niveau solide
+
+
+@pytest.fixture(autouse=True)
+def fast_hash(monkeypatch):
+    monkeypatch.setattr(accounts_module, "SCRYPT_N", 2**8)
+
+
+@pytest.fixture
+def store():
+    database = Accounts(":memory:")
+    yield database
+    database.close()
+
+
+@pytest.fixture
+def client():
+    server.rooms.clear()
+    for window in (server.CREATIONS, server.WRONG_CODES, server.SIGNUPS, server.LOGINS):
+        window.reset()
+    server.sockets_per_ip.clear()
+    server.accounts = Accounts(":memory:")
+    with TestClient(server.app) as test_client:
+        yield test_client
+    server.accounts = None
+
+
+@pytest.mark.parametrize("code", ["", "1-2-3", "9-0-0-0-0-0-0-0-0", "0-0-0-0-0-0-0-0-8", "a-0-0-0-0-0-0-0-0",
+                                  "0-0-0-0-0-0-0-0--1", "00-0-0-0-0-0-0-0-0-0", None, 12, "0-" * 40])
+def test_a_badly_written_avatar_is_refused(code):
+    assert cosmetics.parse_avatar(code) is None
+    with pytest.raises(ValueError):
+        cosmetics.check_avatar(code)
+
+
+def test_free_traits_are_open_and_the_others_are_won_by_playing():
+    assert cosmetics.check_avatar("02-3-1-1-0-0-1-2-4") == FREE  # réécrit proprement
+    with pytest.raises(ValueError, match="niveau solide"):
+        cosmetics.check_avatar(TOP_HAT, level=2)
+    assert cosmetics.check_avatar(TOP_HAT, level=3) == TOP_HAT
+    with pytest.raises(ValueError, match="la Couronne"):
+        cosmetics.check_avatar(CROWN, level=5)
+    assert cosmetics.check_avatar(CROWN, titles={"couronne"}) == CROWN
+    assert cosmetics.guest_avatar(CROWN) is None and cosmetics.guest_avatar(FREE) == FREE
+
+
+def test_the_catalog_says_what_is_open():
+    items = {(item["trait"], item["value"]): item for item in cosmetics.catalog(level=3)["avatar"]}
+    assert items[("hat", 4)]["open"] and not items[("glasses", 4)]["open"]
+    assert items[("glasses", 4)]["need"] == "niveau expert"
+    assert items[("hat", 6)]["need"] == "surnom la Couronne"
+
+
+def test_the_account_keeps_its_avatar(store):
+    account, token, _ = store.signup("Ana", "secret-123", True)
+    ana = account["id"]
+    assert account["avatar"] is None
+    assert store.set_avatar(ana, FREE) == FREE
+    assert store.session(token)["avatar"] == FREE
+    with pytest.raises(AccountError, match="Couronne"):
+        store.set_avatar(ana, CROWN)
+    store.db.execute("INSERT INTO titles VALUES (?, 'couronne', '2026-12-19')", (ana,))
+    assert store.set_avatar(ana, CROWN) == CROWN
+    rewards = {(item["trait"], item["value"]): item["open"] for item in store.profile(ana)["rewards"]["avatar"]}
+    assert rewards[("hat", 6)] and not rewards[("hat", 4)]
+
+
+def test_avatars_are_seen_at_the_table(client):
+    data = client.post("/api/account/signup", json={"name": "Ana", "password": "secret-123", "adult": True}).json()
+    headers = {"Authorization": f"Bearer {data['token']}"}
+    assert client.post("/api/account/avatar", json={"avatar": CROWN}, headers=headers).status_code == 400
+    assert client.post("/api/account/avatar", json={"avatar": FREE}, headers=headers).json() == {"avatar": FREE}
+    rewards = client.get("/api/rewards").json()["avatar"]
+    assert rewards and not any(item["open"] for item in rewards)
+    code = client.post("/api/rooms", json={}).json()["code"]
+    with client.websocket_connect("/ws") as ana, client.websocket_connect("/ws") as ben, \
+            client.websocket_connect("/ws") as cleo:
+        ana.send_json({"code": code, "session": data["token"]})
+        ana.receive_json()
+        ben.send_json({"code": code, "name": "Ben", "adult": True, "avatar": "1-4-2-0-1-0-0-0-3"})
+        ben.receive_json()
+        cleo.send_json({"code": code, "name": "Cléo", "adult": True, "avatar": CROWN})  # pas gagné : ignoré
+        cleo.receive_json()
+        for _ in range(5):
+            state = cleo.receive_json()
+            if len(state["table"]["players"]) == 3:
+                break
+        players = {p["name"]: p.get("avatar") for p in state["table"]["players"]}
+        assert players == {"Ana": FREE, "Ben": "1-4-2-0-1-0-0-0-3", "Cléo": None}
+        # Un nouvel avatar se voit tout de suite à la table.
+        assert client.post("/api/account/avatar", json={"avatar": "5-0-0-2-3-1-3-1-7"}, headers=headers).status_code == 200
+        for _ in range(5):
+            state = ben.receive_json()
+            seen = {p["name"]: p.get("avatar") for p in state["table"]["players"]}
+            if seen["Ana"] == "5-0-0-2-3-1-3-1-7":
+                break
+        assert seen["Ana"] == "5-0-0-2-3-1-3-1-7"

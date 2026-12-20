@@ -24,7 +24,7 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import levels
+from . import cosmetics, levels
 from .room import CODE_LETTERS, clean_name
 
 DB_PATH = os.environ.get("POKER_DB", "data/poker.db")
@@ -47,7 +47,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     recovery TEXT NOT NULL,
     created TEXT NOT NULL,
     title TEXT,
-    level INTEGER NOT NULL DEFAULT 0
+    level INTEGER NOT NULL DEFAULT 0,
+    avatar TEXT
 );
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
@@ -67,7 +68,8 @@ CREATE TABLE IF NOT EXISTS games (
     players INTEGER NOT NULL,
     accuracy INTEGER,
     important INTEGER,
-    well_played INTEGER
+    well_played INTEGER,
+    opponent TEXT
 );
 CREATE INDEX IF NOT EXISTS games_by_account ON games (account, played);
 CREATE INDEX IF NOT EXISTS sessions_by_account ON sessions (account);
@@ -98,8 +100,8 @@ CREATE TABLE IF NOT EXISTS titles (
 """
 # Les colonnes ajoutées depuis la première version : une base plus ancienne les reçoit à l'ouverture.
 ADDED_COLUMNS = {
-    "accounts": {"title": "TEXT", "level": "INTEGER NOT NULL DEFAULT 0"},
-    "games": {"important": "INTEGER", "well_played": "INTEGER"},
+    "accounts": {"title": "TEXT", "level": "INTEGER NOT NULL DEFAULT 0", "avatar": "TEXT"},
+    "games": {"important": "INTEGER", "well_played": "INTEGER", "opponent": "TEXT"},
 }
 TOURNAMENT_FIELDS = {"state", "entrants", "humans", "finished", "winner"}
 
@@ -296,11 +298,11 @@ class Accounts:
         with self.lock:
             cursor = self.db.execute(
                 "INSERT INTO games (account, played, game, mode, hands, net, place, players, accuracy,"
-                " important, well_played)"
-                " SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM accounts WHERE id = ?)",
+                " important, well_played, opponent)"
+                " SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM accounts WHERE id = ?)",
                 (account_id, now().isoformat(), game["game"], game["mode"], game["hands"], game["net"],
                  game.get("place"), game["players"], game.get("accuracy"), game.get("important"),
-                 game.get("well_played"), account_id),
+                 game.get("well_played"), game.get("opponent"), account_id),
             )
             if not cursor.rowcount:
                 return {"titles": [], "level": None}  # compte supprimé entre-temps
@@ -330,6 +332,7 @@ class Accounts:
             standing = self._standing(account_id)
             earned = {line["title"]: line["earned"] for line in self.db.execute(
                 "SELECT title, earned FROM titles WHERE account = ?", (account_id,))}
+            beaten = self._beaten(account_id)
         stats = {key: totals[key] or 0 for key in totals.keys()}
         stats["accuracy"] = int(totals["accuracy"]) if totals["accuracy"] is not None else None
         stats["best"] = totals["best"]  # meilleure place en tournoi, ou None
@@ -342,7 +345,7 @@ class Accounts:
         }
         titles = [{"key": key, "name": name, "how": how, "earned": earned.get(key)} for key, name, how in levels.TITLES]
         return {"account": account, "stats": stats, "games": [dict(row) for row in recent], "level": level,
-                "titles": titles}
+                "titles": titles, "rewards": cosmetics.catalog(account["level"], set(earned)), "beaten": beaten}
 
     # ---------- Niveaux et surnoms ----------
 
@@ -353,6 +356,40 @@ class Accounts:
                     "SELECT 1 FROM titles WHERE account = ? AND title = ?", (account_id, key)).fetchone():
                 raise AccountError("Ce surnom n'est pas encore gagné.")
             self.db.execute("UPDATE accounts SET title = ? WHERE id = ?", (key, account_id))
+
+    # ---------- Apparence ----------
+
+    def set_avatar(self, account_id: int, code) -> str:
+        """L'avatar dessiné du compte. Ses traits à gagner doivent l'avoir été."""
+        with self.lock:
+            account = self._account(account_id)
+            if account is None:
+                raise AccountError("Ce compte n'existe plus.")
+            try:
+                code = cosmetics.check_avatar(code, account["level"], self._titles(account_id))
+            except ValueError as error:
+                raise AccountError(str(error)) from None
+            self.db.execute("UPDATE accounts SET avatar = ? WHERE id = ?", (code, account_id))
+        return code
+
+    def rewards(self, account_id: int) -> tuple[int, set]:
+        """Le niveau et les surnoms gagnés : ce qui ouvre les récompenses."""
+        with self.lock:
+            account = self._account(account_id)
+            return (account["level"] if account else 0), self._titles(account_id)
+
+    def beaten(self, account_id: int) -> list[str]:
+        """Les adversaires de l'entraîneur battus au moins une fois en défi."""
+        with self.lock:
+            return self._beaten(account_id)
+
+    def _beaten(self, account_id: int) -> list[str]:
+        return sorted(row[0] for row in self.db.execute(
+            "SELECT DISTINCT opponent FROM games WHERE account = ? AND opponent IS NOT NULL AND place = 1",
+            (account_id,)))
+
+    def _titles(self, account_id: int) -> set:
+        return {row[0] for row in self.db.execute("SELECT title FROM titles WHERE account = ?", (account_id,))}
 
     def _standing(self, account_id: int) -> dict:
         """Ce dont les niveaux et les surnoms ont besoin, tiré du bilan des parties."""
@@ -498,7 +535,7 @@ class Accounts:
             return self.db.execute("SELECT id, password, recovery FROM accounts WHERE name_key = ?", (key,)).fetchone()
 
     def _account(self, account_id) -> dict | None:
-        row = self.db.execute("SELECT id, name, created, title, level FROM accounts WHERE id = ?",
+        row = self.db.execute("SELECT id, name, created, title, level, avatar FROM accounts WHERE id = ?",
                               (account_id,)).fetchone()
         return dict(row) if row else None
 

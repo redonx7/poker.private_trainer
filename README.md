@@ -58,6 +58,8 @@ python -m pytest
 | `poker/room.py` | Table privée : joueurs, spectateurs, minuteur, sit and go, revanche, équipes et conseils du 2 contre 2 |
 | `poker/preflop.py` | Classement des 169 mains de départ, fourchettes, calcul des chances |
 | `poker/odds.py` | Chances de gagner de chaque main pendant un tapis, carte après carte |
+| `poker/personas.py` | Adversaires de l'entraîneur : personnages, styles de jeu, répliques |
+| `poker/cosmetics.py` | Avatars dessinés : bornes des traits et éléments à gagner |
 | `poker/review.py` | Review : rejoue chaque main et note les cas clairs. Tous les seuils sont en haut du fichier |
 | `poker/trainer.py` | Entraîneur : situations tirées au hasard, notées par la review |
 | `poker/bots.py` | Stratégie et styles des bots ajoutés depuis l'interface |
@@ -68,7 +70,7 @@ python -m pytest
 | `poker/limits.py` | Compteurs des freins contre les abus |
 | `poker/server.py` | Serveur web, messages, comptes, freins contre les abus, en-têtes de sécurité |
 | `static/` | Interface (HTML, CSS, JavaScript) |
-| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff, du 2 contre 2, des comptes, des sauvegardes, des tournois, des niveaux et des surnoms, des chances pendant un tapis |
+| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff, du 2 contre 2, des comptes, des sauvegardes, des tournois, des niveaux et des surnoms, des chances pendant un tapis, des avatars, des adversaires de l'entraîneur |
 | `bots.py` | Bots externes, pour tester le réseau |
 | `Dockerfile`, `docker-compose.yml`, `deploy/` | Mise en ligne, voir [DEPLOIEMENT.md](DEPLOIEMENT.md) |
 
@@ -167,6 +169,34 @@ Comme à la télé : quand plus personne ne peut miser, les mains encore en jeu 
 - En 2 contre 2, les deux alliés affichent les chances de leur équipe. Blind Bluff n'a pas de tableau, donc pas de chances.
 - Qui gagne avec 25 % ou moins au moment du tapis a droit à un « Retournement » sous le résultat.
 
+### Adversaires de l'entraîneur
+
+Comme les bots à personnalité des sites d'échecs, mais sans le nom d'un vrai joueur : utiliser le nom d'un joueur réel sans son accord n'est pas permis. Les 8 personnages sont inventés ; leur jeu reprend un style réel. Règles dans `poker/personas.py` :
+
+| Personnage | Niveau | Style réel |
+| --- | --- | --- |
+| Gaston | débutant | La « calling station » : il paie tout |
+| Mamie Rose | initié | Le « roc » : seulement les très bonnes mains |
+| Tonton Jo | régulier | « Push or fold » : tapis ou couche |
+| Kiki | régulier | Le maniaque : relance et bluffe sans arrêt |
+| Le Professeur | solide | Serré et agressif, comme dans les livres |
+| Nora | expert | La piégeuse : elle cache ses grosses mains |
+| Le Baron | expert | Large et agressif, la pression à chaque coup |
+| Iris | maître | Équilibrée : valeur et bluff mélangés |
+
+- On les défie depuis l'entraînement : un sit and go en tête-à-tête, 1 500 jetons, blinds Turbo. La table démarre dès qu'on s'assoit, et la review note la partie comme les autres.
+- Chaque fiche donne une petite bio, le style réel dont il s'inspire et un conseil pour gagner.
+- Ils parlent un peu : bonjour au début, une réplique après un gros coup gagné ou perdu, le mot de la fin sur le résumé.
+- Les personnages battus sont cochés : avec un compte, la victoire est gardée dans le bilan ; sans compte, sur l'appareil.
+- L'hôte d'une table peut aussi en asseoir un (message `add_bot` avec `persona`).
+- Leur difficulté a été mesurée en tête-à-tête contre cinq styles de bots, 2 000 mains chacun : Gaston perd environ 100 grosses blinds pour 100 mains, les autres gagnent de 5 à 55. Pour un humain, le niveau dit surtout ce qu'il faut savoir pour les battre.
+
+### Avatars
+
+- Chacun compose son visage : peau, coiffure, couleur des cheveux, yeux, bouche, barbe, lunettes, chapeau, fond. Il est dessiné par l'interface (`static/avatars.js`) : aucune image n'est chargée.
+- Sans compte, l'avatar reste sur l'appareil et part avec le pseudo en rejoignant une table. Avec un compte, il suit le compte.
+- Quatre éléments se gagnent en jouant : les cheveux bleus (niveau régulier), le haut-de-forme (niveau solide), le monocle (niveau expert) et la couronne (surnom la Couronne). Le serveur vérifie qu'ils ont été gagnés.
+
 ## Roadmap
 
 Durées estimées pour une personne seule, à temps partiel.
@@ -258,9 +288,10 @@ Sans abonnement pour l'instant.
 Sans abonnement, sans stores et sans vocal : sur téléphone, le micro ne marche qu'en HTTPS.
 
 - [x] Chances pendant un tapis : le pourcentage de chaque main, carte après carte
-- [ ] Adversaires à personnalité dans l'entraîneur : des personnages inventés, chacun avec un style de jeu réel
+- [x] Adversaires à personnalité dans l'entraîneur : 8 personnages inventés, chacun avec un style de jeu réel
+- [x] Avatars dessinés, avec des éléments gagnés en jouant
+- [ ] Photos de profil
 - [ ] Skins : tapis, dos de cartes, jeux de cartes et jetons, certains libres, les plus beaux gagnés en jouant
-- [ ] Avatars dessinés et photos de profil
 - [ ] Emotes spéciales et animations évolutives
 
 ## Technique

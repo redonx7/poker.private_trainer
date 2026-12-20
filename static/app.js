@@ -207,6 +207,8 @@ function connect(extra = {}) {
       showAdvice(data);
     } else if (data.type === "review_details") {
       showReviewDetails(data);
+    } else if (data.type === "say") {
+      showSay(data);
     } else if (data.type === "award") {
       showAward(data);
     } else if (data.type === "error") {
@@ -303,7 +305,7 @@ function nameFields() {
     read() {
       store.set("name", name.value.trim());
       store.set("adult", "1");
-      return { name: name.value.trim(), adult: adult.checked };
+      return { name: name.value.trim(), adult: adult.checked, avatar: store.get("avatar") || undefined };
     },
     valid() {
       if (!name.value.trim()) name.value = "";
@@ -357,6 +359,7 @@ function showHome() {
       h("h1", {}, "Poker entre amis"),
       h("p", { class: "muted" }, "Texas Hold'em, Blind Bluff et 2 contre 2, avec des jetons fictifs.")),
     h("div", { class: "stack" },
+      avatarButton(showHome),
       ...identity.elements,
       h("button", { class: "main", onclick: create }, "Créer une table"),
       h("p", { class: "small muted" }, "Tu choisiras la partie libre ou le sit and go dans le salon.")),
@@ -379,7 +382,7 @@ function showJoin() {
   };
   app.replaceChildren(h("form", { class: "page home", onsubmit: join, noValidate: true },
     h("header", { class: "stack" }, logo(), h("h1", {}, "On t'attend à la table"), h("p", { class: "code" }, code)),
-    h("div", { class: "stack" }, ...identity.elements, h("button", { class: "main" }, "Rejoindre la table"))));
+    h("div", { class: "stack" }, avatarButton(showJoin), ...identity.elements, h("button", { class: "main" }, "Rejoindre la table"))));
 }
 
 function showMessage(title, text, button, action) {
@@ -522,9 +525,11 @@ function hue(name) {
   return value % 360;
 }
 
+// L'avatar d'un joueur : son visage dessiné s'il en a composé un, sinon ses initiales.
 function avatar(player, extra = null) {
-  return h("div", { class: `avatar${player.bot ? " bot" : ""}`, style: `--hue:${hue(player.name)}`, "aria-hidden": "true" },
-    h("span", {}, initials(player.name)), extra);
+  const face = player.avatar ? Avatars.draw(player.avatar) : h("span", {}, initials(player.name));
+  return h("div", { class: `avatar${player.bot ? " bot" : ""}${player.avatar ? " drawn" : ""}`, style: `--hue:${hue(player.name)}`, "aria-hidden": "true" },
+    face, extra);
 }
 
 // Le compte à rebours, en cercle autour de l'avatar.
@@ -843,6 +848,17 @@ function showEmote({ pid, emote }) {
   bubbles.set(pid, { emote, at: Date.now() });
   sounds.emote();
   // Sans tout réafficher : un clic en cours ne doit pas se perdre.
+  const avatarBox = document.querySelector(`[data-player="${pid}"] .avatar`);
+  if (avatarBox) {
+    avatarBox.querySelector(".bubble")?.remove();
+    avatarBox.append(bubble(pid));
+  }
+}
+
+// La réplique d'un adversaire de l'entraîneur, dans sa bulle.
+function showSay({ pid, text }) {
+  if (!state || typeof text !== "string") return;
+  bubbles.set(pid, { text, at: Date.now() });
   const avatarBox = document.querySelector(`[data-player="${pid}"] .avatar`);
   if (avatarBox) {
     avatarBox.querySelector(".bubble")?.remove();
@@ -1770,11 +1786,16 @@ function showTrainer() {
     startTraining(theme);
   };
   const list = h("div", { class: "stack" }, h("p", { class: "muted" }, "Chargement des thèmes…"));
+  const rivals = h("section", { class: "stack rivals" });
   app.replaceChildren(h("div", { class: "page trainer" },
     trainHead("Entraînement", leaveTrainer, "Retour à l'accueil"),
     h("p", { class: "muted" }, "Des situations tirées au hasard, notées avec les mêmes règles que la review. Seuls les cas clairs sont proposés."),
     !adult && h("label", { class: "check" }, consent, h("span", {}, "J'ai 18 ans ou plus. Je sais que les jetons sont fictifs et ne valent rien.")),
+    rivals,
+    h("h2", {}, "Exercices"),
     list));
+  loadPersonas().then((found) => rivals.replaceChildren(...personaSection(found)))
+    .catch(() => rivals.replaceChildren());
   loadThemes().then((found) => {
     list.replaceChildren(
       h("ul", { class: "themes" }, found.map((theme) => h("li", {},
@@ -1787,6 +1808,81 @@ function showTrainer() {
   }).catch(() => {
     list.replaceChildren(h("p", { class: "muted" }, "Le serveur ne répond pas."), h("button", { onclick: showTrainer }, "Réessayer"));
   });
+}
+
+// ---------- Adversaires de l'entraîneur ----------
+
+let personaCache = null; // { personas, beaten } : les personnages et ceux déjà battus
+
+async function loadPersonas(fresh = false) {
+  if (personaCache && !fresh) return personaCache;
+  personaCache = await api("/api/personas");
+  return personaCache;
+}
+
+// Les défis gagnés sans compte restent sur l'appareil.
+function localBeaten() {
+  try {
+    const list = JSON.parse(store.get("beaten") || "[]");
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+// Les défis gagnés : par le compte, ou sur cet appareil.
+function beatenSet(found) {
+  return new Set([...(found?.beaten || []), ...localBeaten()]);
+}
+
+function personaSection(found) {
+  const beaten = beatenSet(found);
+  const count = found.personas.filter((p) => beaten.has(p.key)).length;
+  return [
+    h("h2", {}, "Défier un adversaire"),
+    h("p", { class: "muted" }, "Des personnages inventés, chacun avec un vrai style de jeu. Un sit and go en tête-à-tête, noté par la review."),
+    h("ul", { class: "personas" }, found.personas.map((persona) => h("li", {},
+      h("button", { class: `persona${beaten.has(persona.key) ? " beaten" : ""}`, onclick: () => showPersona(persona, beaten.has(persona.key)) },
+        avatar({ name: persona.name, avatar: persona.avatar }),
+        h("strong", {}, persona.name),
+        h("span", { class: "small muted" }, `niveau ${persona.level}`),
+        h("span", { class: "small" }, persona.label),
+        beaten.has(persona.key) && h("span", { class: "won", "aria-label": "défi gagné" }, "✓"))))),
+    h("p", { class: "small muted" }, count
+      ? `Défis gagnés : ${count} sur ${found.personas.length}${account ? "" : ", sur cet appareil"}.`
+      : "Commence par Gaston : il paie tout, même quand il ne devrait pas."),
+  ];
+}
+
+function showPersona(persona, beaten = false) {
+  const identity = nameFields();
+  const dialog = h("dialog", { class: "persona-card", "aria-label": persona.name, onclose: () => dialog.remove() });
+  const go = async () => {
+    if (!identity.valid()) return;
+    const who = identity.read();
+    try {
+      const data = await api("/api/challenge", { method: "POST", body: { persona: persona.key } });
+      dialog.close();
+      history.replaceState(null, "", "/");
+      enter(data.code, who);
+    } catch (error) {
+      toast(error.message);
+    }
+  };
+  dialog.append(h("div", { class: "stack" },
+    h("div", { class: "dialog-title" },
+      h("span", { class: "who" }, avatar({ name: persona.name, avatar: persona.avatar }),
+        h("span", {}, h("h2", {}, persona.name), h("span", { class: "small muted" }, `Niveau ${persona.level} · ${persona.label}`))),
+      h("button", { class: "icon", "aria-label": "Fermer", onclick: () => dialog.close() }, icon("close"))),
+    h("p", {}, persona.bio),
+    h("p", { class: "small muted" }, `Son style vient d'un jeu bien connu : ${persona.archetype}.`),
+    h("p", { class: "tip" }, h("b", {}, "Pour gagner : "), persona.tip),
+    beaten && h("p", { class: "small up" }, "✓ Tu as déjà gagné ce défi. Une revanche ?"),
+    !account && h("div", { class: "stack" }, ...identity.elements),
+    h("button", { class: "main", onclick: go }, `Défier ${persona.name}`),
+    h("p", { class: "small muted" }, "Tête-à-tête, 1 500 jetons chacun, blinds qui montent toutes les 5 minutes.")));
+  document.body.append(dialog);
+  dialog.showModal();
 }
 
 function fetchExercise(theme) {
@@ -2045,7 +2141,7 @@ function leaveAccount() {
 function accountEntry() {
   if (!account) return h("button", { class: "plain small", onclick: openAccount }, "Se connecter ou créer un compte");
   return h("button", { class: "train-entry account-entry", onclick: openAccount },
-    h("span", { class: "who" }, avatar({ name: account.name }),
+    h("span", { class: "who" }, avatar({ name: account.name, avatar: account.avatar }),
       h("span", {}, h("strong", {}, account.name), h("span", { class: "small muted" }, "Ton compte et tes parties"))),
     icon("next"));
 }
@@ -2150,7 +2246,9 @@ function showProfile({ account: me, stats, games, level, titles }) {
   ]; // la précision est avec le niveau, plus bas
   app.replaceChildren(h("div", { class: "page account" },
     trainHead("Ton compte", leaveAccount, "Retour à l'accueil"),
-    h("div", { class: "who" }, avatar({ name: me.name }),
+    h("div", { class: "who" },
+      h("button", { class: "avatar-edit", "aria-label": "Changer d'avatar", onclick: () => showAvatarEditor(showAccount) },
+        avatar({ name: me.name, avatar: me.avatar })),
       h("span", {}, h("strong", {}, me.name),
         h("span", { class: "badge-line" }, [worn?.name, `niveau ${level.ladder[level.index].name}`].filter(Boolean).join(" · ")),
         h("span", { class: "small muted" }, `Compte créé le ${formatDay(me.created)}`))),
@@ -2235,7 +2333,12 @@ async function wearTitle(key) {
 function showPlayer(player) {
   const dialog = h("dialog", { "aria-label": player.name, onclose: () => dialog.remove() });
   let about;
-  if (player.bot) about = `Un bot du serveur, au style ${player.style}.`;
+  const persona = player.persona && personaCache?.personas.find((p) => p.key === player.persona);
+  if (persona) about = `${persona.bio} Pour gagner : ${persona.tip}`;
+  else if (player.persona) {
+    loadPersonas().then(() => dialog.isConnected && (dialog.close(), showPlayer(player))).catch(() => {});
+    about = `Un adversaire de l'entraîneur, au style ${player.style}.`;
+  } else if (player.bot) about = `Un bot du serveur, au style ${player.style}.`;
   else if (player.level) about = `Niveau ${player.level}`;
   else about = "Joue sans compte : pas de niveau ni de surnom.";
   dialog.append(h("div", { class: "stack player-card" },
@@ -2244,6 +2347,93 @@ function showPlayer(player) {
       h("button", { class: "icon", "aria-label": "Fermer", onclick: () => dialog.close() }, icon("close"))),
     player.title && h("p", { class: "badge-line" }, player.title),
     h("p", { class: "muted" }, about)));
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+// ---------- Avatar ----------
+
+let rewardsCache = null; // ce qui se gagne, et ce que ce compte a gagné (poker/cosmetics.py)
+
+async function loadRewards(fresh = false) {
+  if (rewardsCache && !fresh) return rewardsCache;
+  try {
+    rewardsCache = await api("/api/rewards");
+  } catch {
+    rewardsCache ??= { avatar: [] };
+  }
+  return rewardsCache;
+}
+
+const myAvatar = () => (account ? account.avatar : store.get("avatar")) || null;
+
+// Le bouton de l'accueil : ton avatar, et de quoi le changer.
+function avatarButton(refresh) {
+  const code = myAvatar();
+  return h("button", { type: "button", class: "avatar-pick", onclick: () => showAvatarEditor(refresh) },
+    avatar({ name: account?.name || store.get("name") || "?", avatar: code }),
+    h("span", {}, h("strong", {}, code ? "Ton avatar" : "Choisis ton avatar"),
+      h("span", { class: "small muted" }, code ? "Touche pour le changer." : "Un visage à composer, vu de tous à la table.")));
+}
+
+async function showAvatarEditor(onSaved) {
+  const rewards = await loadRewards(true);
+  const lockOf = (key, value) => rewards.avatar.find((r) => r.trait === key && r.value === value && !r.open);
+  const free = (key, value) => !lockOf(key, value);
+  let traits = Avatars.parse(myAvatar() || Avatars.random(free));
+  const dialog = h("dialog", { class: "avatar-editor", "aria-label": "Ton avatar", onclose: () => dialog.remove() });
+  const preview = h("div", { class: "avatar-preview" });
+  const rows = h("div", { class: "avatar-rows" });
+  const draw = () => {
+    preview.replaceChildren(Avatars.draw(Avatars.format(traits), "Ton avatar"));
+    rows.replaceChildren(...Avatars.TRAITS.map(([key, label, names]) => h("fieldset", { class: "avatar-row" },
+      h("legend", {}, label),
+      h("div", { class: "avatar-options" }, names.map((name, value) => {
+        const lock = lockOf(key, value);
+        const option = { ...traits, [key]: value };
+        const picked = traits[key] === value;
+        return h("button", {
+          type: "button",
+          class: `avatar-option${picked ? " picked" : ""}${lock ? " locked" : ""}`,
+          title: lock ? `${name} : à gagner, ${lock.need}` : name,
+          "aria-label": lock ? `${name}, à gagner : ${lock.need}` : name,
+          "aria-pressed": String(picked),
+          onclick: () => {
+            if (lock) return toast(`${name} : à gagner, ${lock.need}`);
+            traits = option;
+            draw();
+          },
+        }, Avatars.draw(Avatars.format(option)), lock && h("span", { class: "lock", "aria-hidden": "true" }, "🔒"));
+      })))));
+  };
+  const save = async () => {
+    const code = Avatars.format(traits);
+    if (account) {
+      try {
+        const data = await api("/api/account/avatar", { method: "POST", body: { avatar: code } });
+        account.avatar = data.avatar;
+      } catch (error) {
+        return toast(error.message);
+      }
+    }
+    store.set("avatar", code);
+    dialog.close();
+    toast("Avatar enregistré");
+    onSaved?.(code);
+  };
+  dialog.append(h("div", { class: "stack" },
+    h("div", { class: "dialog-title" },
+      h("h2", {}, "Ton avatar"),
+      h("button", { class: "icon", "aria-label": "Fermer", onclick: () => dialog.close() }, icon("close"))),
+    preview,
+    h("div", { class: "row" },
+      h("button", { type: "button", onclick: () => { traits = Avatars.parse(Avatars.random(free)); draw(); } }, "Au hasard"),
+      h("button", { type: "button", class: "main", onclick: save }, "Enregistrer")),
+    rows,
+    h("p", { class: "small muted" }, account
+      ? "Ton avatar suit ton compte. Les éléments marqués d'un cadenas se gagnent en jouant."
+      : "Ton avatar reste sur cet appareil. Les éléments marqués d'un cadenas se gagnent avec un compte, en jouant.")));
+  draw();
   document.body.append(dialog);
   dialog.showModal();
 }
@@ -2367,6 +2557,20 @@ function rankingTable(summary) {
       h("td", { class: line.net > 0 ? "up" : "" }, signed(line.net))))));
 }
 
+// Défi de l'entraîneur : le personnage a le dernier mot. Sans compte, la victoire se garde sur l'appareil.
+function quoteView(quote) {
+  if (!quote) return null;
+  if (!quote.won && !account && state.challenge) {
+    const local = new Set(localBeaten());
+    local.add(state.challenge);
+    store.set("beaten", JSON.stringify([...local]));
+  }
+  if (personaCache && !quote.won) personaCache = null; // la liste se rechargera avec la coche
+  return h("figure", { class: "quote" },
+    avatar({ name: quote.name, avatar: quote.avatar }),
+    h("blockquote", {}, `« ${quote.text} »`, h("figcaption", { class: "small muted" }, quote.name)));
+}
+
 function showSummary() {
   const { summary } = state;
   const isHost = state.me === state.host;
@@ -2392,8 +2596,9 @@ function showSummary() {
   }
   app.replaceChildren(h("div", { class: "page summary" },
     h("header", { class: "stack" },
-      h("h1", {}, sng ? "Fin du sit and go" : "Résumé de la soirée"),
+      h("h1", {}, state.challenge ? "Fin du défi" : sng ? "Fin du sit and go" : "Résumé de la soirée"),
       h("p", { class: "muted" }, headline)),
+    quoteView(summary.quote),
     rankingTable(summary),
     reviewSection(),
     h("dl", { class: "facts" }, summaryFacts().map(([title, text]) => h("div", {}, h("dt", {}, title), h("dd", {}, text)))),
@@ -2402,7 +2607,10 @@ function showSummary() {
       ? h("button", { class: "main", onclick: () => send({ type: "rematch" }) }, "Revanche")
       : h("p", { class: "muted" }, "L'hôte peut lancer la revanche."),
     state.spectator && state.can_sit && h("button", { onclick: () => send({ type: "sit" }) }, "S'asseoir pour la revanche"),
-    dateSection(isHost),
+    // Un défi de l'entraîneur : pas de prochaine soirée à fixer, mais un autre adversaire à choisir.
+    state.challenge
+      ? h("button", { onclick: () => { leave(); openTrainer(); } }, "Choisir un autre adversaire")
+      : dateSection(isHost),
     h("button", { class: "plain danger", onclick: leave }, "Quitter la table")));
 }
 

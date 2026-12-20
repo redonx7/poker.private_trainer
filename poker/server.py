@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import levels, trainer
+from . import cosmetics, levels, personas, trainer
 from .accounts import DB_PATH, AccountError, Accounts, name_key, stamp
 from .engine import PokerError
 from .limits import Bucket, Window
@@ -45,6 +45,8 @@ MAX_BODY = 8192  # octets : les demandes envoyées au serveur sont toutes petite
 HASHING = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hachage")
 REGISTRATIONS = Window(60, 10 * 60)  # inscriptions et désinscriptions aux tournois
 TOURNAMENT_TICK = 5  # secondes entre deux passages du calendrier des tournois
+# Un défi de l'entraîneur : un sit and go en tête-à-tête, 1 500 jetons, blinds Turbo.
+CHALLENGE_SETTINGS = {"mode": "sng", "stack": 1500, "level_time": 5}
 
 # Défense en profondeur : la page ne charge que ses propres fichiers.
 SECURITY_HEADERS = {
@@ -215,6 +217,40 @@ async def create_room(options: NewRoom, request: Request):
     return {"code": code}
 
 
+class Challenge(BaseModel):
+    persona: str = ""
+
+
+@app.get("/api/personas")
+async def personas_list(request: Request):
+    """Les adversaires de l'entraîneur, et ceux que le compte connecté a déjà battus."""
+    account = await maybe_signed_in(request)
+    beaten = await asyncio.to_thread(store().beaten, account["id"]) if account else []
+    return {"personas": personas.listing(), "beaten": beaten}
+
+
+@app.post("/api/challenge")
+async def challenge(data: Challenge, request: Request):
+    """Un défi de l'entraîneur : une table en tête-à-tête contre ce personnage, en sit and go."""
+    persona = personas.BY_KEY.get(data.persona)
+    if persona is None:
+        raise HTTPException(400, "Cet adversaire n'existe pas.")
+    ip = client_ip(request)
+    if CREATIONS.full(ip):
+        raise HTTPException(429, "Tu as créé beaucoup de tables. Réessaie dans quelques minutes.")
+    if len(rooms) >= MAX_ROOMS:
+        raise HTTPException(503, "Trop de tables ouvertes, réessaie plus tard.")
+    CREATIONS.add(ip)
+    code = new_code()
+    while code in rooms:
+        code = new_code()
+    room = Room(code, CHALLENGE_SETTINGS, challenge=persona.key)
+    room.add_bot(persona.key)
+    room.on_result = record_result
+    rooms[code] = room
+    return {"code": code}
+
+
 @app.get("/api/lan")
 async def lan(request: Request):
     # Seulement pour l'ordinateur qui fait tourner le serveur, pour son lien d'invitation.
@@ -247,6 +283,10 @@ class Password(BaseModel):
 
 class Title(BaseModel):
     title: str | None = None
+
+
+class Avatar(BaseModel):
+    avatar: str = ""
 
 
 def bearer(request: Request) -> str | None:
@@ -354,6 +394,28 @@ async def choose_title(data: Title, request: Request):
         member.title = levels.title_name(data.title)
         background(asyncio.create_task(room.update()))  # les autres le voient tout de suite
     return {"title": data.title}
+
+
+@app.post("/api/account/avatar")
+async def choose_avatar(data: Avatar, request: Request):
+    """L'avatar dessiné du compte, vu à toutes ses tables."""
+    account = await signed_in(request)
+    try:
+        code = await asyncio.to_thread(store().set_avatar, account["id"], data.avatar)
+    except AccountError as error:
+        raise HTTPException(400, str(error)) from None
+    for room, member in account_members(account["id"]):
+        member.avatar = code
+        background(asyncio.create_task(room.update()))
+    return {"avatar": code}
+
+
+@app.get("/api/rewards")
+async def rewards(request: Request):
+    """Ce qui se gagne en jouant, et ce que le compte connecté a déjà gagné."""
+    account = await maybe_signed_in(request)
+    level, titles = await asyncio.to_thread(store().rewards, account["id"]) if account else (0, set())
+    return cosmetics.catalog(level, titles)
 
 
 # ---------- Tournois ----------
@@ -483,6 +545,9 @@ async def serve(ws: WebSocket, ip: str):
             if account and member.account == account["id"]:
                 member.title = levels.title_name(account["title"])
                 member.level = levels.level_name(account["level"])
+                member.avatar = account["avatar"]
+            elif member.account is None and not member.bot and "avatar" in hello:
+                member.avatar = cosmetics.guest_avatar(hello["avatar"])
         except (PokerError, asyncio.TimeoutError) as error:
             text = str(error) or "Connexion trop lente."
             await ws.send_json({"type": "fatal", "message": text})

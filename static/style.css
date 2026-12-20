@@ -983,3 +983,83 @@ dialog.wide { width: min(560px, calc(100vw - 24px)); padding: 0; }
 .titles li.won strong { color: var(--accent); }
 .titles button.small { min-height: 36px; padding: 0 14px; flex: none; }
 .titles button.small.on { border-color: var(--accent); color: var(--accent); }
+
+/* Avatars dessinés (static/avatars.js) */
+.avatar.drawn { background: var(--bg-2); }
+.avatar .face { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 50%; clip-path: circle(50%); }
+.avatar-pick {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 10px 12px;
+  text-align: left;
+}
+.avatar-pick .avatar { --avatar: 48px; flex: none; }
+.avatar-pick > span { display: grid; gap: 2px; }
+.avatar-pick .small { font-weight: 400; }
+.avatar-edit { position: relative; padding: 0; border: 0; border-radius: 50%; background: none; }
+.avatar-edit .avatar { --avatar: 64px; font-size: 1.2rem; }
+.avatar-edit::after {
+  content: "✎";
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  z-index: 2;
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--bg);
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 700 .8rem/20px var(--sans);
+  text-align: center;
+}
+.avatar-editor { width: min(520px, calc(100vw - 20px)); padding: 18px 16px; }
+.avatar-preview { justify-self: center; width: 132px; height: 132px; border-radius: 50%; box-shadow: 0 6px 20px rgb(0 0 0 / .45); }
+.avatar-preview .face { width: 100%; height: 100%; clip-path: circle(50%); }
+.avatar-rows { display: grid; gap: 12px; }
+.avatar-row { min-width: 0; margin: 0; padding: 0; border: 0; }
+.avatar-row legend { margin-bottom: 6px; color: var(--muted); font-size: .8rem; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; }
+.avatar-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.avatar-option { position: relative; width: 50px; height: 50px; padding: 0; border: 2px solid transparent; border-radius: 50%; background: none; }
+.avatar-option .face { width: 100%; height: 100%; clip-path: circle(50%); }
+.avatar-option.picked { border-color: var(--accent); box-shadow: 0 0 0 2px rgb(224 168 74 / .35); }
+.avatar-option.locked .face { filter: grayscale(.85) brightness(.55); }
+.avatar-option .lock { position: absolute; right: -3px; bottom: -3px; font-size: .8rem; line-height: 1; }
+
+/* Adversaires de l'entraîneur */
+.personas { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.persona {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  width: 100%;
+  height: 100%;
+  padding: 14px 8px 12px;
+  background: var(--bg-2);
+  text-align: center;
+}
+.persona .avatar { --avatar: 64px; margin-bottom: 6px; }
+.persona .small { font-weight: 400; }
+.persona.beaten { border-color: rgb(224 168 74 / .55); }
+.persona .won {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 700 .8rem/22px var(--sans);
+}
+.persona-card .who { display: flex; align-items: center; gap: 12px; }
+.persona-card .who .avatar { --avatar: 64px; flex: none; }
+.persona-card .who > span { display: grid; gap: 2px; }
+.persona-card .tip { padding: 10px 12px; border-left: 3px solid var(--accent); border-radius: 6px; background: var(--accent-soft); }
+.quote { display: flex; align-items: center; gap: 14px; margin: 0; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--bg-2); }
+.quote .avatar { --avatar: 56px; flex: none; }
+.quote blockquote { margin: 0; font: italic 600 1.05rem/1.35 var(--serif); }
+.quote figcaption { margin-top: 4px; font: 400 .8rem var(--sans); }

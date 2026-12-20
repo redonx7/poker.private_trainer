@@ -10,6 +10,7 @@ suit un tapis quand la cote le permet, mise ses bonnes mains et bluffe un peu.
 
 import random
 
+from . import personas
 from .cards import best_hand
 from .engine import Table
 from .preflop import CARDS, DECK, PERCENTILE, equity_vs_range, top
@@ -51,6 +52,10 @@ BOT_STYLES = {
     "Bot Mia": "joueur", "Bot Théo": "prudent",
 }
 STYLE_NAMES = {"solide": "solide", "prudent": "prudent", "joueur": "agressif", "curieux": "curieux"}
+# Les réglages que seuls les adversaires de l'entraîneur changent (voir poker/personas.py).
+DEFAULT_STYLE = {"respect": 1.0, "trap": 0.0, "shove": 0.0, "call_cost": 4, "sizing": 1.0}
+WIDE_OPEN = 30  # % des mains ouvertes par point de « loose », pour les joueurs très larges
+SHOVE_WIDTH = {40: 12, 25: 20, 15: 32, 0: 50}  # « tapis ou couche » : % des mains poussées, selon la profondeur (BB)
 TIGHTER = {"MP": "EP", "HJ": "MP", "CO": "HJ", "BTN": "CO", "SB": "CO", "HU": "BTN"}
 LOOSER = {"EP": "MP", "MP": "HJ", "HJ": "CO", "CO": "BTN", "BTN": "HU", "SB": "BTN"}
 SAMPLES = 150  # tirages pour estimer ses chances après le flop
@@ -71,11 +76,15 @@ DUO_STRONG = 0.72
 
 
 def style_of(name: str) -> dict:
-    return STYLES[BOT_STYLES.get(name, "solide")]
+    persona = personas.BY_NAME.get(name)
+    return {**DEFAULT_STYLE, **(persona.style if persona else STYLES[BOT_STYLES.get(name, "solide")])}
 
 
 def style_label(name: str) -> str:
     """Le style du bot, en un mot, pour la salle d'attente."""
+    persona = personas.BY_NAME.get(name)
+    if persona:
+        return persona.label.lower()
     return STYLE_NAMES[BOT_STYLES.get(name, "solide")]
 
 
@@ -109,6 +118,8 @@ def _passive(legal: dict) -> tuple[str, int]:
 
 
 def _opens(hand: str, position: str, style: dict) -> bool:
+    if style["loose"] >= 1.5:
+        return PERCENTILE[hand] <= WIDE_OPEN * style["loose"]  # bien au-delà des tableaux d'ouverture
     if style["loose"] > 1.1:
         position = LOOSER.get(position, position)
     elif style["loose"] < 0.9:
@@ -129,6 +140,16 @@ def _preflop(table, spot, legal, style, rng):
         equity = equity_vs_range(spot.cards, top(percent), samples=ALL_IN_SAMPLES, rng=rng)
         needed = to_call / (spot.pot + to_call)
         return ("call", 0) if equity >= needed + style["call"] else ("fold", 0)
+
+    # Le style « tapis ou couche » : il pousse tout ou rien, quelle que soit sa profondeur.
+    if style["shove"] and can_raise and spot.raises <= 1:
+        width = next((share for depth, share in SHOVE_WIDTH.items() if spot.depth > depth), 50) * style["loose"]
+        if spot.raises:
+            width /= 2  # face à une relance, il lui faut mieux
+        if rank <= width and rng.random() < style["shove"]:
+            return _all_in(legal)
+        if style["shove"] >= 1:
+            return _passive(legal)
 
     # Petit tapis et personne n'a relancé : tapis ou couche.
     if spot.depth <= SHORT_STACK and spot.raises == 0:
@@ -177,7 +198,8 @@ def _preflop(table, spot, legal, style, rng):
             defend = DEFEND_HEADS_UP if spot.opponents == 1 else DEFEND_MULTIWAY
         else:
             defend = DEFEND_OTHERS
-        if cost <= 4 and rank <= defend * style["loose"] and to_call <= 0.25 * spot.stack:
+        share = 0.25 if style["call_cost"] <= 4 else 0.5  # les joueurs qui paient tout paient plus cher
+        if cost <= style["call_cost"] and rank <= defend * style["loose"] and to_call <= share * spot.stack:
             return "call", 0
         late = position in ("CO", "BTN", "SB", "BB")
         if can_raise and late and rank <= 45 and rng.random() < style["bluff"] * 0.5:
@@ -202,19 +224,24 @@ def _postflop(table, spot, legal, style, rng):
     equity = equity_vs_range(spot.cards, hands, spot.board, samples=SAMPLES, rng=rng, opponents=min(spot.opponents, 3))
     pot = spot.pot
 
+    size = style["sizing"]
+    # Le piège : avant la river, checker ou suivre avec une grosse main, pour relancer plus tard.
+    trapping = spot.street != "river" and equity >= 0.75 and rng.random() < style["trap"]
     if to_call == 0:
-        if can_raise and equity >= 0.62 and rng.random() < 0.5 + style["aggression"] / 2:
-            return _raise_to(table, legal, pot * rng.choice((0.5, 0.66, 0.75)))
+        if can_raise and equity >= 0.62 and not trapping and rng.random() < 0.5 + style["aggression"] / 2:
+            return _raise_to(table, legal, pot * rng.choice((0.5, 0.66, 0.75)) * size)
         draw = spot.street != "river" and outs(spot.cards, spot.board) >= 8
         if can_raise and draw and rng.random() < style["aggression"] * 0.5:
-            return _raise_to(table, legal, pot * 0.55)  # semi-bluff avec un gros tirage
+            return _raise_to(table, legal, pot * 0.55 * size)  # semi-bluff avec un gros tirage
         if can_raise and equity < 0.3 and spot.opponents == 1 and rng.random() < style["bluff"]:
-            return _raise_to(table, legal, pot * 0.5)
+            return _raise_to(table, legal, pot * 0.5 * size)
         return "check", 0
 
     # Une mise annonce souvent une main : il en demande un peu plus pour suivre.
-    needed = to_call / (pot + to_call) + RESPECT[spot.street]
+    needed = to_call / (pot + to_call) + RESPECT[spot.street] * style["respect"]
     if can_raise and equity >= 0.8 and rng.random() < style["aggression"]:
+        if trapping and spot.street == "flop":
+            return "call", 0  # il attend la turn pour relancer
         return _raise_to(table, legal, 3 * (spot.to_call + spot.bet))
     # Avec des jetons encore à gagner ensuite, un tirage peut se payer un peu cher.
     implied = 0.05 if not spot.no_more_betting and spot.street != "river" else 0
