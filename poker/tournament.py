@@ -203,7 +203,7 @@ class TournamentRoom(Room):
     async def handle(self, member: Member, message: dict):
         if member.spectator:
             raise PokerError("Tu regardes cette table du tournoi.")
-        if message.get("type") not in ("action", "emote", "back"):
+        if message.get("type") not in ("action", "emote", "back", "frame"):
             raise PokerError("Pas pendant un tournoi.")
         await super().handle(member, message)
 

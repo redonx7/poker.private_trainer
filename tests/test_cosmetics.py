@@ -244,3 +244,15 @@ def test_only_won_special_emotes_reach_the_table(client):
         while (message := ben.receive_json())["type"] != "emote":
             pass
         assert message["emote"] == "ice" and message["special"] is True
+
+
+def test_a_guest_changes_the_frame_from_the_table(client):
+    code = client.post("/api/rooms", json={}).json()["code"]
+    with client.websocket_connect("/ws") as ben:
+        ben.send_json({"code": code, "name": "Ben", "adult": True})
+        ben.receive_json()
+        assert "frame" not in ben.receive_json()["table"]["players"][0]
+        ben.send_json({"type": "frame", "frame": 1})
+        assert ben.receive_json()["table"]["players"][0]["frame"] == 1
+        ben.send_json({"type": "frame", "frame": 3})  # halo du maître : à gagner, ignoré
+        assert "frame" not in ben.receive_json()["table"]["players"][0]

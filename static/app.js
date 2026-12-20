@@ -2714,6 +2714,8 @@ async function showAppearance(onSaved) {
       }
     } else {
       store.set("skins", code);
+      // À une table : les autres voient le nouveau cadre tout de suite.
+      if (state && socket?.readyState === WebSocket.OPEN) send({ type: "frame", frame: values.frame });
     }
     dialog.close();
     toast("Apparence enregistrée");

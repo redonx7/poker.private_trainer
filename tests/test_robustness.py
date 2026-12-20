@@ -9,8 +9,8 @@ from poker.engine import PokerError
 from poker.room import Room
 
 TYPES = ["action", "emote", "settings", "add_bot", "remove_bot", "team", "vote", "date", "advice", "sit", "back",
-         "start", "rematch", "recharge", "end", "review_details", "inconnu", None, 3, [], {}]
-KEYS = ["action", "amount", "emote", "game", "mode", "stack", "turn_time", "rising", "level_time", "pid", "persona",
+         "start", "rematch", "recharge", "end", "review_details", "frame", "inconnu", None, 3, [], {}]
+KEYS = ["action", "amount", "emote", "frame", "game", "mode", "stack", "turn_time", "rising", "level_time", "pid", "persona",
         "when", "yes", "advice", "turn_id"]
 WEIRD = [None, 0, -1, 10**30, 1.5, float("nan"), True, "", "x" * 300, [], {}, ["clap"], {"a": 1}, "\u0000", "crown",
          "raise", "fold", "holdem", "duo"]

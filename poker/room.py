@@ -605,6 +605,11 @@ class Room:
         elif kind == "back":
             member.away = False
             member.timeouts = 0
+        elif kind == "frame":
+            # Sans compte, le cadre change depuis la table ; un compte passe par le serveur web.
+            if member.account is not None:
+                raise PokerError("Ton cadre se change depuis ton compte.")
+            member.frame = cosmetics.guest_frame(message.get("frame"))
         elif kind == "end":
             self._host_only(member)
             if self.state != "playing":
