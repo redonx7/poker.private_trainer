@@ -24,3 +24,20 @@ def test_the_page_loads_scripts_that_exist_in_the_right_order():
     assert all((STATIC / name).exists() for name in loaded)
     assert loaded[-1] == "app.js"  # l'app se sert des autres : elle vient en dernier
     assert {script.name for script in SCRIPTS} <= set(loaded)
+
+
+def test_characters_are_the_same_on_both_sides():
+    from poker import cosmetics
+
+    script = (STATIC / "avatars.js").read_text(encoding="utf-8")
+    drawn = re.findall(r'\{ name: "([^"]+)", category: "(\w+)"', script)
+    assert drawn == [(name, category) for category, name in cosmetics.CHARACTERS]
+
+
+def test_every_reaction_has_a_glyph_on_both_sides():
+    from poker import cosmetics
+    from poker.room import EMOTES
+
+    script = (STATIC / "app.js").read_text(encoding="utf-8")
+    shown = set(re.findall(r"^  (\w+): \[\"", script, re.M))
+    assert set(EMOTES) | set(cosmetics.SPECIAL_EMOTES) <= shown

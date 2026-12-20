@@ -256,3 +256,47 @@ def test_a_guest_changes_the_frame_from_the_table(client):
         assert ben.receive_json()["table"]["players"][0]["frame"] == 1
         ben.send_json({"type": "frame", "frame": 3})  # halo du maître : à gagner, ignoré
         assert "frame" not in ben.receive_json()["table"]["players"][0]
+
+
+# ---------- Les personnages tout faits ----------
+
+
+def test_a_character_is_a_valid_avatar():
+    assert cosmetics.check_avatar("c-0") == "c-0"
+    assert cosmetics.check_avatar("c-07") == "c-7"  # réécrit proprement
+    assert cosmetics.parse_avatar("c-3") == {"character": 3}
+    assert cosmetics.guest_avatar("c-10") == "c-10"
+
+
+@pytest.mark.parametrize("code", ["c-", "c-99", f"c-{len(cosmetics.CHARACTERS)}", "c--1", "c-²", "c-1a", "C-1", "c-1-2", "c-001"])
+def test_an_unknown_character_is_refused(code):
+    assert cosmetics.parse_avatar(code) is None
+    with pytest.raises(ValueError, match="n'existe pas"):
+        cosmetics.check_avatar(code)
+
+
+def test_odd_digits_are_refused_without_a_crash():
+    # « ² » passe str.isdigit() mais pas int() : jamais d'erreur technique.
+    with pytest.raises(ValueError, match="n'existe pas"):
+        cosmetics.check_avatar("2-3-1-1-0-0-1-²-4")
+
+
+def test_some_characters_are_earned():
+    with pytest.raises(ValueError, match="niveau solide"):
+        cosmetics.check_avatar("c-1", level=2)
+    assert cosmetics.check_avatar("c-1", level=3) == "c-1"
+    assert cosmetics.check_avatar("c-21", level=5) == "c-21"
+    assert cosmetics.check_avatar("c-9", titles={"boussole"}) == "c-9"
+    assert cosmetics.guest_avatar("c-21") is None
+
+
+def test_earned_characters_are_in_the_catalog():
+    items = [item for item in cosmetics.catalog(level=3)["avatar"] if item["trait"] == "character"]
+    assert {item["value"]: item["open"] for item in items} == {1: True, 9: False, 21: False}
+
+
+def test_an_account_can_pick_a_character(store):
+    account, _, _ = store.signup("Ana", "secret-123", True)
+    assert store.set_avatar(account["id"], "c-5") == "c-5"
+    with pytest.raises(AccountError):
+        store.set_avatar(account["id"], "c-21")

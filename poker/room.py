@@ -31,7 +31,11 @@ TIME_BANK_REFILL = 5  # secondes ajoutées toutes les 10 mains
 TIME_BANK_MAX = 60
 MAX_SPECTATORS = 20
 # Les réactions possibles : une liste fermée, donc rien à modérer.
-EMOTES = ("clap", "laugh", "wow", "ouch", "fire", "think", "cool", "luck")
+EMOTES = (
+    "clap", "laugh", "wow", "ouch", "fire", "think", "cool", "luck",
+    "money", "cry", "angry", "sleep", "poker", "pray", "skull", "eyes",
+    "muscle", "party", "clown", "salute",
+)
 EMOTE_GAP = 3  # secondes entre deux réactions d'un même joueur
 # 2 contre 2 : les conseils possibles pour l'allié qui décide.
 ADVICE = ("fold", "check", "call", "raise")
@@ -389,6 +393,8 @@ class Room:
             name = f"{base} {number}"
             number += 1
         member = Member(secrets.token_hex(4), name, bot)
+        if bot:
+            member.avatar = cosmetics.bot_character(name)  # un personnage assis à la table
         if self._seats_closed():
             if bot:
                 raise PokerError("Pas de place libre à la table.")

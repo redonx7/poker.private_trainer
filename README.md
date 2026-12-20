@@ -196,6 +196,9 @@ Comme les bots à personnalité des sites d'échecs, mais sans le nom d'un vrai 
 - Chacun compose son visage : peau, coiffure, couleur des cheveux, yeux, bouche, barbe, lunettes, chapeau, fond. Il est dessiné par l'interface (`static/avatars.js`) : aucune image n'est chargée.
 - Sans compte, l'avatar reste sur l'appareil et part avec le pseudo en rejoignant une table. Avec un compte, il suit le compte.
 - Quatre éléments se gagnent en jouant : les cheveux bleus (niveau régulier), le haut-de-forme (niveau solide), le monocle (niveau expert) et la couronne (surnom la Couronne). Le serveur vérifie qu'ils ont été gagnés.
+- Ou bien on choisit un personnage tout fait, rangé par catégorie : Guerriers, Pirates, Polar et Fantastique (22 personnages). Ce sont des personnages inventés, dans l'ambiance de grands univers, jamais des copies. Trois se gagnent : Aura dorée (niveau solide), Barbe-Grise (surnom la Boussole) et le Dragon (niveau maître).
+- Chaque bot a son personnage, toujours le même pour un même nom.
+- À la table, chacun est assis : le dossier d'un fauteuil derrière l'avatar, et les mains posées sur le bord de la table, de la couleur du visage dessiné.
 
 ### Photos de profil
 
@@ -232,7 +235,7 @@ Comme les bots à personnalité des sites d'échecs, mais sans le nom d'un vrai 
 
 ### Réactions spéciales et célébrations
 
-- En plus des 8 réactions de base, 8 réactions spéciales se gagnent : 🚀 Décollage (niveau initié), 🤝 Bien joué (régulier), 🧊 Sang-froid (solide), 🎩 Chapeau bas (maître), 👑 Royal (la Couronne), ⚡ Éclair (l'Éclair), 🌪️ Tempête (la Tempête), 🌅 Renaissance (le Phénix). Le serveur refuse celles qui n'ont pas été gagnées.
+- 20 réactions de base, libres pour tous (👏 😂 😮 😬 🔥 🤔 😎 🍀 💰 😭 😤 😴 😐 🙏 💀 👀 💪 🥳 🤡 🫡). En plus, 8 réactions spéciales se gagnent : 🚀 Décollage (niveau initié), 🤝 Bien joué (régulier), 🧊 Sang-froid (solide), 🎩 Chapeau bas (maître), 👑 Royal (la Couronne), ⚡ Éclair (l'Éclair), 🌪️ Tempête (la Tempête), 🌅 Renaissance (le Phénix). Le serveur refuse celles qui n'ont pas été gagnées.
 - Une réaction spéciale jaillit de l'avatar et traverse la table : les fusées décollent, la tempête tourbillonne, les autres éclatent en gerbe.
 - Les gros pots se fêtent, et plus fort quand ils grossissent : une gerbe de jetons à partir de 30 grosses blinds, plus dense à 60, et « Pot géant ! » à 120.
 - Un niveau ou un surnom gagné ouvre une fenêtre de fête, avec la liste de ce qu'il débloque : éléments d'avatar, skins et réactions.

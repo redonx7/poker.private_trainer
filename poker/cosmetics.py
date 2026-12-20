@@ -8,10 +8,16 @@ Les avatars sont dessinés par l'interface (static/avatars.js) à partir d'un
 code de 9 nombres : « 2-3-1-1-0-0-0-0-4 ». Le serveur vérifie seulement que
 chaque nombre existe et que les traits à gagner l'ont été.
 
+Un avatar peut aussi être un personnage tout fait, rangé par catégorie :
+« c-12 » est le personnage n° 12 de CHARACTERS. Ce sont des personnages
+inventés, dans l'ambiance de grands univers, jamais des copies.
+
 Les skins suivent le même principe, avec un code de 4 nombres : le tapis, le
 dos des cartes, leurs faces et le cadre de l'avatar. Seul le cadre se voit
 des autres joueurs ; le reste ne change que sa propre table.
 """
+
+import zlib
 
 from . import levels
 
@@ -27,6 +33,26 @@ LOCKED_TRAITS = {
     ("hat", 4): {"level": 3},  # haut-de-forme : niveau solide
     ("glasses", 4): {"level": 4},  # monocle : niveau expert
     ("hat", 6): {"title": "couronne"},  # couronne : surnom la Couronne
+}
+
+
+# Les personnages tout faits, dans l'ordre de static/avatars.js : (catégorie, nom).
+CHARACTERS = (
+    ("guerriers", "Kenta"), ("guerriers", "Aura dorée"), ("guerriers", "Le Moine"),
+    ("guerriers", "Le Prince"), ("guerriers", "Le Sage vert"),
+    ("pirates", "Capitaine Paille"), ("pirates", "Le Sabreur"), ("pirates", "La Navigatrice"),
+    ("pirates", "Le Cuistot"), ("pirates", "Barbe-Grise"),
+    ("polar", "Le Chimiste"), ("polar", "La Combinaison"), ("polar", "Le Petit"),
+    ("polar", "L'Avocat"), ("polar", "Le Patron"), ("polar", "Le Nettoyeur"),
+    ("fantastique", "Le Vampire"), ("fantastique", "Le Robot"), ("fantastique", "L'Alien"),
+    ("fantastique", "Le Sorcier"), ("fantastique", "Le Ninja"), ("fantastique", "Le Dragon"),
+)
+CHARACTER_PREFIX = "c-"
+
+LOCKED_CHARACTERS = {
+    1: {"level": 3},  # Aura dorée : niveau solide
+    9: {"title": "boussole"},  # Barbe-Grise : surnom la Boussole
+    21: {"level": 5},  # le Dragon : niveau maître
 }
 
 
@@ -105,7 +131,7 @@ def _parse(code, traits) -> dict | None:
     if not isinstance(code, str) or len(code) > 40:
         return None
     parts = code.split("-")
-    if len(parts) != len(traits) or not all(part.isdigit() and len(part) <= 2 for part in parts):
+    if len(parts) != len(traits) or not all(part.isascii() and part.isdigit() and len(part) <= 2 for part in parts):
         return None
     values = {}
     for (key, count), part in zip(traits, parts):
@@ -122,14 +148,36 @@ def _check(values, locks, level, titles) -> None:
             raise ValueError(f"Pas encore gagné : il faut le {requirement(rule)}.")
 
 
+def parse_character(code) -> int | None:
+    """Le numéro d'un personnage « c-12 », ou None si ce n'en est pas un."""
+    if not isinstance(code, str) or not code.startswith(CHARACTER_PREFIX):
+        return None
+    number = code[len(CHARACTER_PREFIX):]
+    if not (number.isascii() and number.isdigit()) or len(number) > 2 or int(number) >= len(CHARACTERS):
+        return None
+    return int(number)
+
+
 def parse_avatar(code) -> dict | None:
-    """Les traits d'un code d'avatar, ou None s'il est mal écrit ou hors des bornes."""
+    """Les traits d'un code d'avatar, ou None s'il est mal écrit ou hors des bornes.
+
+    Un personnage donne {"character": n}.
+    """
+    character = parse_character(code)
+    if character is not None:
+        return {"character": character}
     return _parse(code, AVATAR_TRAITS)
 
 
 def check_avatar(code, level: int = 0, titles=()) -> str:
     """Le code de l'avatar, vérifié et réécrit proprement. ValueError avec un message sinon."""
-    traits = parse_avatar(code)
+    character = parse_character(code)
+    if character is not None:
+        rule = LOCKED_CHARACTERS.get(character)
+        if not unlocked(rule, level, titles):
+            raise ValueError(f"Pas encore gagné : il faut le {requirement(rule)}.")
+        return f"{CHARACTER_PREFIX}{character}"
+    traits = _parse(code, AVATAR_TRAITS)
     if traits is None:
         raise ValueError("Cet avatar n'existe pas.")
     _check(traits, LOCKED_TRAITS, level, titles)
@@ -142,6 +190,17 @@ def guest_avatar(code) -> str | None:
         return check_avatar(code)
     except ValueError:
         return None
+
+
+def bot_character(name: str) -> str:
+    """Le personnage d'un bot : toujours le même pour un même nom, et jamais un personnage à gagner."""
+    from .bots import BOT_NAMES  # ici : bots.py n'a pas à dépendre de l'apparence
+
+    free = [number for number in range(len(CHARACTERS)) if number not in LOCKED_CHARACTERS]
+    # Les noms de la liste ont chacun le leur ; « Bot Ada 2 » (tournoi) garde celui de Bot Ada.
+    base = name.rsplit(" ", 1)[0] if name.rsplit(" ", 1)[-1].isdigit() else name
+    index = BOT_NAMES.index(base) if base in BOT_NAMES else zlib.crc32(name.encode())
+    return f"{CHARACTER_PREFIX}{free[index % len(free)]}"
 
 
 def check_skins(code, level: int = 0, titles=()) -> str:
@@ -177,6 +236,9 @@ def catalog(level: int = 0, titles=()) -> dict:
         "avatar": [
             {"trait": key, "value": value, "need": requirement(rule), "open": unlocked(rule, level, titles)}
             for (key, value), rule in LOCKED_TRAITS.items()
+        ] + [
+            {"trait": "character", "value": number, "need": requirement(rule), "open": unlocked(rule, level, titles)}
+            for number, rule in LOCKED_CHARACTERS.items()
         ],
         "skins": [
             {"trait": key, "value": value, "need": requirement(rule), "open": unlocked(rule, level, titles)}

@@ -33,6 +33,18 @@ const EMOTES = {
   think: ["🤔", "Hmm"],
   cool: ["😎", "Tranquille"],
   luck: ["🍀", "Bonne chance"],
+  money: ["💰", "Jackpot"],
+  cry: ["😭", "Snif"],
+  angry: ["😤", "Grr"],
+  sleep: ["😴", "Zzz"],
+  poker: ["😐", "Poker face"],
+  pray: ["🙏", "Pitié"],
+  skull: ["💀", "Achevé"],
+  eyes: ["👀", "Je te vois"],
+  muscle: ["💪", "Costaud"],
+  party: ["🥳", "La fête"],
+  clown: ["🤡", "Le clown"],
+  salute: ["🫡", "Respect"],
 };
 // Les réactions spéciales, gagnées en jouant (poker/cosmetics.py) : elles traversent la table.
 const SPECIAL_EMOTES = {
@@ -571,6 +583,13 @@ function avatar(player, extra = null) {
   const frame = player.frame ? ` frame-${player.frame}` : "";
   return h("div", { class: `avatar${player.bot ? " bot" : ""}${player.avatar || photo ? " drawn" : ""}${frame}`, style: `--hue:${hue(player.name)};${frame ? loopDelay() : ""}`, "aria-hidden": "true" },
     face, extra);
+}
+
+// Les mains posées sur le bord de la table, de la couleur du visage dessiné.
+function hands(player) {
+  const skin = !photoShown(player) && player.avatar && Avatars.skinOf(player.avatar);
+  if (!skin) return null;
+  return h("div", { class: "hands", style: `--skin:${skin}`, "aria-hidden": "true" }, h("span"), h("span"));
 }
 
 // Le compte à rebours, en cercle autour de l'avatar.
@@ -1213,8 +1232,9 @@ function seat(player, spot, dealt) {
     h("div", { class: `seat side-${side} ${seatClass(player)}`, style: `left:${x}%;top:${y}%`, "data-player": player.pid,
       onclick: () => showPlayer(player) },
       h("div", { class: `cards${player.cards ? " shown" : ""}` }, cards),
-      avatar(player, [state.table.turn === player.pid && ring(), bubble(player.pid)]),
+      h("div", { class: "sitter" }, avatar(player, [state.table.turn === player.pid && ring(), bubble(player.pid)])),
       h("div", { class: "plate" },
+        hands(player),
         h("div", { class: "name" }, player.name),
         h("div", { class: "stack-size" }, stackText(player))),
       h("div", { class: `tag ${tagClass(player)}`, ...oddsTag(player) }, playerTag(player)),
@@ -2595,62 +2615,90 @@ function avatarButton(refresh) {
   return h("button", { type: "button", class: "avatar-pick", onclick: () => showAvatarEditor(refresh) },
     avatar({ name: account?.name || store.get("name") || "?", avatar: code, photo: account?.photo, frame: myFrame() }),
     h("span", {}, h("strong", {}, code ? "Ton avatar" : "Choisis ton avatar"),
-      h("span", { class: "small muted" }, code ? "Touche pour le changer." : "Un visage à composer, vu de tous à la table.")));
+      h("span", { class: "small muted" }, code ? "Touche pour le changer." : "Un visage à composer ou un personnage, vu de tous à la table.")));
 }
 
 async function showAvatarEditor(onSaved) {
   const rewards = await loadRewards(true);
   const lockOf = (key, value) => rewards.avatar.find((r) => r.trait === key && r.value === value && !r.open);
   const free = (key, value) => !lockOf(key, value);
-  let traits = Avatars.parse(myAvatar() || Avatars.random(free));
+  const current = myAvatar();
+  // Deux façons d'avoir un avatar : un visage à composer, ou un personnage tout fait.
+  let character = Avatars.characterOf(current);
+  let tab = character === null ? "face" : "characters";
+  let traits = Avatars.parse(character === null && current ? current : Avatars.random(free));
+  const code = () => (tab === "characters" && character !== null ? `c-${character}` : Avatars.format(traits));
   const dialog = h("dialog", { class: "avatar-editor", "aria-label": "Ton avatar", onclose: () => dialog.remove() });
   const preview = h("div", { class: "avatar-preview" });
+  const caption = h("p", { class: "avatar-caption" });
+  const tabs = h("div", { class: "avatar-tabs", role: "tablist" });
   const rows = h("div", { class: "avatar-rows" });
+  const option = ({ name, lock, picked, drawn, pick }) => h("button", {
+    type: "button",
+    class: `avatar-option${picked ? " picked" : ""}${lock ? " locked" : ""}`,
+    title: lock ? `${name} : à gagner, ${lock.need}` : name,
+    "aria-label": lock ? `${name}, à gagner : ${lock.need}` : name,
+    "aria-pressed": String(picked),
+    onclick: () => (lock ? toast(`${name} : à gagner, ${lock.need}`) : pick()),
+  }, drawn, lock && h("span", { class: "lock", "aria-hidden": "true" }, "🔒"));
+  const faceRows = () => Avatars.TRAITS.map(([key, label, names]) => h("fieldset", { class: "avatar-row" },
+    h("legend", {}, label),
+    h("div", { class: "avatar-options" }, names.map((name, value) => {
+      const choice = { ...traits, [key]: value };
+      return option({
+        name, lock: lockOf(key, value), picked: traits[key] === value,
+        drawn: Avatars.draw(Avatars.format(choice)),
+        pick: () => { traits = choice; draw(); },
+      });
+    }))));
+  const characterRows = () => Avatars.CATEGORIES.map(([category, label]) => h("fieldset", { class: "avatar-row" },
+    h("legend", {}, label),
+    h("div", { class: "avatar-options characters" }, Avatars.CHARACTERS.map((person, number) => person.category === category && option({
+      name: person.name, lock: lockOf("character", number), picked: character === number,
+      drawn: Avatars.draw(`c-${number}`),
+      pick: () => { character = number; draw(); },
+    })))));
   const draw = () => {
-    preview.replaceChildren(Avatars.draw(Avatars.format(traits), "Ton avatar"));
-    rows.replaceChildren(...Avatars.TRAITS.map(([key, label, names]) => h("fieldset", { class: "avatar-row" },
-      h("legend", {}, label),
-      h("div", { class: "avatar-options" }, names.map((name, value) => {
-        const lock = lockOf(key, value);
-        const option = { ...traits, [key]: value };
-        const picked = traits[key] === value;
-        return h("button", {
-          type: "button",
-          class: `avatar-option${picked ? " picked" : ""}${lock ? " locked" : ""}`,
-          title: lock ? `${name} : à gagner, ${lock.need}` : name,
-          "aria-label": lock ? `${name}, à gagner : ${lock.need}` : name,
-          "aria-pressed": String(picked),
-          onclick: () => {
-            if (lock) return toast(`${name} : à gagner, ${lock.need}`);
-            traits = option;
-            draw();
-          },
-        }, Avatars.draw(Avatars.format(option)), lock && h("span", { class: "lock", "aria-hidden": "true" }, "🔒"));
-      })))));
+    preview.replaceChildren(Avatars.draw(code(), "Ton avatar"));
+    caption.textContent = tab === "characters" && character !== null ? Avatars.CHARACTERS[character].name : "";
+    tabs.replaceChildren(...[["face", "Visage"], ["characters", "Personnages"]].map(([key, label]) =>
+      h("button", { type: "button", role: "tab", class: tab === key ? "picked" : "", "aria-selected": String(tab === key),
+        onclick: () => { tab = key; if (key === "characters" && character === null) character = 0; draw(); } }, label)));
+    rows.replaceChildren(...(tab === "characters" ? characterRows() : faceRows()));
+  };
+  const randomize = () => {
+    if (tab === "face") traits = Avatars.parse(Avatars.random(free));
+    else {
+      const open = Avatars.CHARACTERS.map((_, number) => number).filter((number) => free("character", number));
+      character = open[Math.floor(Math.random() * open.length)];
+    }
+    draw();
   };
   const save = async () => {
-    const code = Avatars.format(traits);
+    const chosen = code();
     if (account) {
       try {
-        const data = await api("/api/account/avatar", { method: "POST", body: { avatar: code } });
+        const data = await api("/api/account/avatar", { method: "POST", body: { avatar: chosen } });
         account.avatar = data.avatar;
       } catch (error) {
         return toast(error.message);
       }
     }
-    store.set("avatar", code);
+    store.set("avatar", chosen);
     dialog.close();
     toast("Avatar enregistré");
-    onSaved?.(code);
+    onSaved?.(chosen);
   };
   dialog.append(h("div", { class: "stack" },
     h("div", { class: "dialog-title" },
       h("h2", {}, "Ton avatar"),
       h("button", { class: "icon", "aria-label": "Fermer", onclick: () => dialog.close() }, icon("close"))),
     preview,
+    caption,
     h("div", { class: "row" },
-      h("button", { type: "button", onclick: () => { traits = Avatars.parse(Avatars.random(free)); draw(); } }, "Au hasard"),
+      h("button", { type: "button", onclick: randomize }, "Au hasard"),
       h("button", { type: "button", class: "main", onclick: save }, "Enregistrer")),
+    tabs,
     rows,
     h("p", { class: "small muted" }, account
       ? "Ton avatar suit ton compte. Les éléments marqués d'un cadenas se gagnent en jouant."
@@ -2750,6 +2798,11 @@ function unlockedBy(rewards, needs) {
   const found = [];
   for (const item of rewards.avatar || []) {
     if (!needs.has(item.need)) continue;
+    if (item.trait === "character") {
+      const person = Avatars.CHARACTERS[item.value];
+      if (person) found.push(`${person.name} (personnage)`);
+      continue;
+    }
     const trait = Avatars.TRAITS.find(([key]) => key === item.trait);
     if (trait) found.push(`${trait[2][item.value]} (avatar)`);
   }
