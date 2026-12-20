@@ -150,6 +150,7 @@ function photoShown(player) {
 
 function applyPrefs() {
   document.body.classList.toggle("four-colors", prefs.fourColors);
+  Skins.apply(mySkins());
   sounds.enabled = prefs.sound;
 }
 
@@ -323,7 +324,8 @@ function nameFields() {
     read() {
       store.set("name", name.value.trim());
       store.set("adult", "1");
-      return { name: name.value.trim(), adult: adult.checked, avatar: store.get("avatar") || undefined };
+      return { name: name.value.trim(), adult: adult.checked, avatar: store.get("avatar") || undefined,
+        frame: Skins.parse(store.get("skins")).frame || undefined };
     },
     valid() {
       if (!name.value.trim()) name.value = "";
@@ -389,6 +391,7 @@ function showHome() {
       h("span", {}, h("strong", {}, "S'entraîner seul"), h("span", { class: "small muted" }, "Des exercices courts, notés comme la review.")),
       icon("next")),
     tournamentEntry(),
+    appearanceEntry(),
     accountEntry()));
 }
 
@@ -548,7 +551,8 @@ function avatar(player, extra = null) {
   let face = player.avatar ? Avatars.draw(player.avatar) : h("span", {}, initials(player.name));
   const photo = photoShown(player);
   if (photo) face = h("img", { class: "face", src: player.photo, alt: "", loading: "lazy", decoding: "async" });
-  return h("div", { class: `avatar${player.bot ? " bot" : ""}${player.avatar || photo ? " drawn" : ""}`, style: `--hue:${hue(player.name)}`, "aria-hidden": "true" },
+  const frame = player.frame ? ` frame-${player.frame}` : "";
+  return h("div", { class: `avatar${player.bot ? " bot" : ""}${player.avatar || photo ? " drawn" : ""}${frame}`, style: `--hue:${hue(player.name)}`, "aria-hidden": "true" },
     face, extra);
 }
 
@@ -1538,6 +1542,7 @@ function showMenu() {
     state.tournament
       ? h("button", { onclick: close(() => share(`Viens suivre le ${state.tournament.label.toLowerCase()} :`, `${inviteBase}/tournoi/${state.tournament.id}`)) }, "Partager le tournoi")
       : h("button", { onclick: close(() => share("Rejoins ma table de poker :", `${inviteBase}/t/${state.code}`)) }, "Inviter un ami"),
+    h("button", { onclick: close(() => showAppearance(render)) }, "Apparence : tapis, cartes, cadre"),
     h("section", { class: "prefs" },
       toggle("Sons", prefs.sound, remember("sound", "on", "off")),
       toggle("Vibrations", prefs.vibrate, remember("vibrate", "on", "off")),
@@ -2126,11 +2131,13 @@ function signedIn(data) {
   store.set("name", data.account.name);
   store.set("adult", "1");
   account = data.account;
+  applyPrefs();
 }
 
 function signedOut() {
   store.remove("session");
   account = null;
+  applyPrefs();
 }
 
 // La session gardée sur l'appareil est-elle encore valable ? Rend la page du compte, ou null.
@@ -2139,6 +2146,7 @@ async function checkAccount() {
   try {
     const data = await api("/api/account");
     account = data.account;
+    applyPrefs();
     return data;
   } catch {
     return null; // hors ligne : la session reste, on réessaiera
@@ -2162,7 +2170,7 @@ function leaveAccount() {
 function accountEntry() {
   if (!account) return h("button", { class: "plain small", onclick: openAccount }, "Se connecter ou créer un compte");
   return h("button", { class: "train-entry account-entry", onclick: openAccount },
-    h("span", { class: "who" }, avatar({ name: account.name, avatar: account.avatar }),
+    h("span", { class: "who" }, avatar({ name: account.name, avatar: account.avatar, photo: account.photo, frame: myFrame() }),
       h("span", {}, h("strong", {}, account.name), h("span", { class: "small muted" }, "Ton compte et tes parties"))),
     icon("next"));
 }
@@ -2256,6 +2264,7 @@ function gameLine(game) {
 
 function showProfile({ account: me, stats, games, level, titles }) {
   account = me;
+  applyPrefs();
   const worn = titles.find((title) => title.key === me.title);
   const facts = [
     ["Parties terminées", number(stats.games)],
@@ -2269,12 +2278,13 @@ function showProfile({ account: me, stats, games, level, titles }) {
     trainHead("Ton compte", leaveAccount, "Retour à l'accueil"),
     h("div", { class: "who" },
       h("button", { class: "avatar-edit", "aria-label": "Changer d'avatar", onclick: () => showAvatarEditor(showAccount) },
-        avatar({ name: me.name, avatar: me.avatar, photo: me.photo })),
+        avatar({ name: me.name, avatar: me.avatar, photo: me.photo, frame: myFrame() })),
       h("span", {}, h("strong", {}, me.name),
         h("span", { class: "badge-line" }, [worn?.name, `niveau ${level.ladder[level.index].name}`].filter(Boolean).join(" · ")),
         h("span", { class: "small muted" }, `Compte créé le ${formatDay(me.created)}`))),
     h("dl", { class: "facts" }, facts.map(([title, text]) => h("div", {}, h("dt", {}, title), h("dd", {}, text)))),
     photoSection(me),
+    appearanceEntry(showAccount),
     levelSection(level),
     titlesSection(titles, me.title),
     h("section", { class: "stack" },
@@ -2457,7 +2467,7 @@ const myAvatar = () => (account ? account.avatar : store.get("avatar")) || null;
 function avatarButton(refresh) {
   const code = myAvatar();
   return h("button", { type: "button", class: "avatar-pick", onclick: () => showAvatarEditor(refresh) },
-    avatar({ name: account?.name || store.get("name") || "?", avatar: code }),
+    avatar({ name: account?.name || store.get("name") || "?", avatar: code, photo: account?.photo, frame: myFrame() }),
     h("span", {}, h("strong", {}, code ? "Ton avatar" : "Choisis ton avatar"),
       h("span", { class: "small muted" }, code ? "Touche pour le changer." : "Un visage à composer, vu de tous à la table.")));
 }
@@ -2522,6 +2532,89 @@ async function showAvatarEditor(onSaved) {
   draw();
   document.body.append(dialog);
   dialog.showModal();
+}
+
+// ---------- Apparence : tapis, cartes et cadre ----------
+
+const mySkins = () => (account ? account.skins : store.get("skins")) || Skins.NONE;
+const myFrame = () => Skins.parse(mySkins()).frame;
+
+// Un aperçu de chaque choix, dessiné avec les vraies classes de la table.
+function skinSample(key, value) {
+  if (key === "felt") return h("div", { class: `skin-felt felt-${value}` }, h("div", { class: "felt" }));
+  if (key === "back") return h("div", { class: `cards back-${value}` }, card(null), card(null));
+  if (key === "deck") return h("div", { class: `cards deck-${value}` }, card("Ah"), card("Ks"));
+  return avatar({ name: account?.name || store.get("name") || "?", avatar: myAvatar(), photo: account?.photo, frame: value });
+}
+
+async function showAppearance(onSaved) {
+  const rewards = await loadRewards(true);
+  const lockOf = (key, value) => (rewards.skins || []).find((r) => r.trait === key && r.value === value && !r.open);
+  let values = Skins.parse(mySkins());
+  const dialog = h("dialog", { class: "avatar-editor", "aria-label": "Apparence", onclose: () => { dialog.remove(); applyPrefs(); } });
+  const preview = h("div");
+  const families = h("div", { class: "skin-families" });
+  const draw = () => {
+    Skins.apply(Skins.format(values)); // toute la page sert d'aperçu
+    preview.replaceChildren(h("div", { class: "skin-preview train-felt" },
+      h("div", { class: "cards" }, card("As"), card("Kd"), card("Th"), card(null)),
+      skinSample("frame", values.frame)));
+    families.replaceChildren(...Skins.FAMILIES.map(([key, label, names]) => h("fieldset", { class: "avatar-row" },
+      h("legend", {}, label),
+      h("div", { class: "skin-options" }, names.map((name, value) => {
+        const lock = lockOf(key, value);
+        const picked = values[key] === value;
+        return h("button", {
+          type: "button",
+          class: `skin-option${picked ? " picked" : ""}${lock ? " locked" : ""}`,
+          "aria-label": lock ? `${name}, à gagner : ${lock.need}` : name,
+          "aria-pressed": String(picked),
+          onclick: () => {
+            if (lock) return toast(`${name} : à gagner, ${lock.need}`);
+            values = { ...values, [key]: value };
+            draw();
+          },
+        }, skinSample(key, value), h("span", {}, name), lock && h("span", { class: "need" }, lock.need),
+        lock && h("span", { class: "lock", "aria-hidden": "true" }, "🔒"));
+      })))));
+  };
+  const save = async () => {
+    const code = Skins.format(values);
+    if (account) {
+      try {
+        const data = await api("/api/account/skins", { method: "POST", body: { skins: code } });
+        account.skins = data.skins;
+      } catch (error) {
+        return toast(error.message);
+      }
+    } else {
+      store.set("skins", code);
+    }
+    dialog.close();
+    toast("Apparence enregistrée");
+    onSaved?.(code);
+  };
+  dialog.append(h("div", { class: "stack" },
+    h("div", { class: "dialog-title" },
+      h("h2", {}, "Apparence"),
+      h("button", { class: "icon", "aria-label": "Fermer", onclick: () => dialog.close() }, icon("close"))),
+    preview,
+    h("button", { type: "button", class: "main", onclick: save }, "Enregistrer"),
+    families,
+    h("p", { class: "small muted" }, account
+      ? "Le tapis et les cartes ne changent que ta table. Le cadre de ton avatar se voit de tous. "
+        + "Les skins marqués d'un cadenas se gagnent en montant de niveau ou avec un surnom, jamais en boutique."
+      : "Tes choix restent sur cet appareil. Le cadre de ton avatar se voit de tous. "
+        + "Les skins marqués d'un cadenas se gagnent avec un compte, en montant de niveau ou avec un surnom.")));
+  draw();
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function appearanceEntry(refresh) {
+  return h("button", { class: "train-entry", onclick: () => showAppearance(refresh) },
+    h("span", {}, h("strong", {}, "Apparence"), h("span", { class: "small muted" }, "Tapis, cartes et cadre d'avatar.")),
+    icon("next"));
 }
 
 function showAward({ level, titles }) {

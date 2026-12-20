@@ -151,3 +151,65 @@ def test_photos_are_served_safely_and_seen_at_the_table(client):
         client.post("/api/account/photo/remove", headers=headers)
         assert "photo" not in ws.receive_json()["table"]["players"][0]
     assert client.get(url).status_code == 404
+
+
+# ---------- Skins ----------
+
+@pytest.mark.parametrize("code", ["", "0-0-0", "9-0-0-0", "0-0-0-7", "0-a-0-0", None, 3, "0-0-0-0-0"])
+def test_badly_written_skins_are_refused(code):
+    with pytest.raises(ValueError):
+        cosmetics.check_skins(code)
+    assert cosmetics.frame_of(code) == 0
+
+
+def test_skins_are_free_or_won_by_playing():
+    assert cosmetics.check_skins("01-2-1-1") == "1-2-1-1"  # libres dès le départ
+    with pytest.raises(ValueError, match="niveau maître"):
+        cosmetics.check_skins("6-0-0-0", level=4)
+    assert cosmetics.check_skins("6-0-0-3", level=5) == "6-0-0-3"
+    with pytest.raises(ValueError, match="la Comète"):
+        cosmetics.check_skins("7-0-0-0", level=5)
+    assert cosmetics.check_skins("7-0-0-0", titles={"comete"}) == "7-0-0-0"
+    # Chaque skin à gagner existe bien dans les bornes.
+    counts = dict(cosmetics.SKIN_TRAITS)
+    assert all(value < counts[key] for key, value in cosmetics.LOCKED_SKINS)
+
+
+def test_guests_only_wear_a_free_frame():
+    assert cosmetics.guest_frame(1) == 1
+    assert cosmetics.guest_frame(3) == 0  # halo du maître : à gagner
+    assert cosmetics.guest_frame("1") == 0 and cosmetics.guest_frame(True) == 0 and cosmetics.guest_frame(40) == 0
+
+
+def test_the_account_keeps_its_skins_and_others_see_the_frame(client):
+    data = client.post("/api/account/signup", json={"name": "Ana", "password": "secret-123", "adult": True}).json()
+    headers = {"Authorization": f"Bearer {data['token']}"}
+    assert client.get("/api/account", headers=headers).json()["account"]["skins"] == cosmetics.NO_SKINS
+    assert client.post("/api/account/skins", json={"skins": "0-0-0-2"}, headers=headers).status_code == 400
+    assert client.post("/api/account/skins", json={"skins": "1-3-0-1"}, headers=headers).status_code == 400
+    assert client.post("/api/account/skins", json={"skins": "2-1-1-1"}, headers=headers).json() == {"skins": "2-1-1-1"}
+    assert client.get("/api/account", headers=headers).json()["account"]["skins"] == "2-1-1-1"
+    skins = client.get("/api/rewards").json()["skins"]
+    assert skins and not any(item["open"] for item in skins)
+    code = client.post("/api/rooms", json={}).json()["code"]
+    with client.websocket_connect("/ws") as ana, client.websocket_connect("/ws") as ben, \
+            client.websocket_connect("/ws") as cleo:
+        ana.send_json({"code": code, "session": data["token"]})
+        ana.receive_json()
+        ben.send_json({"code": code, "name": "Ben", "adult": True, "frame": 1})
+        ben.receive_json()
+        cleo.send_json({"code": code, "name": "Cléo", "adult": True, "frame": 3})  # pas gagné : ignoré
+        cleo.receive_json()
+        for _ in range(5):
+            state = cleo.receive_json()
+            if len(state["table"]["players"]) == 3:
+                break
+        frames = {p["name"]: p.get("frame") for p in state["table"]["players"]}
+        assert frames == {"Ana": 1, "Ben": 1, "Cléo": None}
+        client.post("/api/account/skins", json={"skins": "2-1-1-0"}, headers=headers)
+        for _ in range(5):
+            state = ben.receive_json()
+            seen = {p["name"]: p.get("frame") for p in state["table"]["players"]}
+            if seen["Ana"] is None:
+                break
+        assert seen["Ana"] is None

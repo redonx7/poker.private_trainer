@@ -291,6 +291,10 @@ class Avatar(BaseModel):
     avatar: str = ""
 
 
+class Skins(BaseModel):
+    skins: str = ""
+
+
 def bearer(request: Request) -> str | None:
     header = request.headers.get("authorization", "")
     return header[7:].strip() if header[:7].lower() == "bearer " else None
@@ -410,6 +414,20 @@ async def choose_avatar(data: Avatar, request: Request):
         member.avatar = code
         background(asyncio.create_task(room.update()))
     return {"avatar": code}
+
+
+@app.post("/api/account/skins")
+async def choose_skins(data: Skins, request: Request):
+    """Le tapis, les cartes et le cadre d'avatar du compte."""
+    account = await signed_in(request)
+    try:
+        code = await asyncio.to_thread(store().set_skins, account["id"], data.skins)
+    except AccountError as error:
+        raise HTTPException(400, str(error)) from None
+    for room, member in account_members(account["id"]):
+        member.frame = cosmetics.frame_of(code)
+        background(asyncio.create_task(room.update()))
+    return {"skins": code}
 
 
 @app.post("/api/account/photo")
@@ -596,8 +614,11 @@ async def serve(ws: WebSocket, ip: str):
                 member.level = levels.level_name(account["level"])
                 member.avatar = account["avatar"]
                 member.photo = account["photo"]
-            elif member.account is None and not member.bot and "avatar" in hello:
-                member.avatar = cosmetics.guest_avatar(hello["avatar"])
+                member.frame = cosmetics.frame_of(account["skins"])
+            elif member.account is None and not member.bot:
+                if "avatar" in hello:
+                    member.avatar = cosmetics.guest_avatar(hello["avatar"])
+                member.frame = cosmetics.guest_frame(hello.get("frame"))
         except (PokerError, asyncio.TimeoutError) as error:
             text = str(error) or "Connexion trop lente."
             await ws.send_json({"type": "fatal", "message": text})

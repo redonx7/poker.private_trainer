@@ -122,6 +122,7 @@ class Member:
         self.avatar: str | None = None  # son avatar dessiné (voir poker/cosmetics.py)
         self.persona: str | None = None  # un adversaire de l'entraîneur (voir poker/personas.py)
         self.photo: str | None = None  # l'adresse de sa photo de profil, avec un compte
+        self.frame = 0  # le cadre de son avatar, vu de tous (voir poker/cosmetics.py)
 
     @property
     def present(self) -> bool:
@@ -1215,6 +1216,8 @@ class Room:
                 player["avatar"] = other.avatar
             if other and other.photo:
                 player["photo"] = other.photo
+            if other and other.frame:
+                player["frame"] = other.frame
             place = self.places.get(player.get("team") or player["pid"])
             player["place"] = place["place"] if place and self.state == "playing" else None
         votes = self.next_date["votes"] if self.next_date else {}

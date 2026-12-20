@@ -48,7 +48,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     created TEXT NOT NULL,
     title TEXT,
     level INTEGER NOT NULL DEFAULT 0,
-    avatar TEXT
+    avatar TEXT,
+    skins TEXT
 );
 CREATE TABLE IF NOT EXISTS sessions (
     token TEXT PRIMARY KEY,
@@ -107,7 +108,7 @@ CREATE TABLE IF NOT EXISTS titles (
 """
 # Les colonnes ajoutées depuis la première version : une base plus ancienne les reçoit à l'ouverture.
 ADDED_COLUMNS = {
-    "accounts": {"title": "TEXT", "level": "INTEGER NOT NULL DEFAULT 0", "avatar": "TEXT"},
+    "accounts": {"title": "TEXT", "level": "INTEGER NOT NULL DEFAULT 0", "avatar": "TEXT", "skins": "TEXT"},
     "games": {"important": "INTEGER", "well_played": "INTEGER", "opponent": "TEXT"},
 }
 TOURNAMENT_FIELDS = {"state", "entrants", "humans", "finished", "winner"}
@@ -383,6 +384,19 @@ class Accounts:
             self.db.execute("UPDATE accounts SET avatar = ? WHERE id = ?", (code, account_id))
         return code
 
+    def set_skins(self, account_id: int, code) -> str:
+        """Les skins du compte : tapis, cartes et cadre. Ceux à gagner doivent l'avoir été."""
+        with self.lock:
+            account = self._account(account_id)
+            if account is None:
+                raise AccountError("Ce compte n'existe plus.")
+            try:
+                code = cosmetics.check_skins(code, account["level"], self._titles(account_id))
+            except ValueError as error:
+                raise AccountError(str(error)) from None
+            self.db.execute("UPDATE accounts SET skins = ? WHERE id = ?", (code, account_id))
+        return code
+
     def set_photo(self, account_id: int, data: bytes) -> str:
         """La photo du compte, déjà réduite par le téléphone. Rend son adresse, qui change à chaque photo."""
         kind = cosmetics.photo_kind(data)
@@ -577,13 +591,14 @@ class Accounts:
 
     def _account(self, account_id) -> dict | None:
         row = self.db.execute(
-            "SELECT a.id, a.name, a.created, a.title, a.level, a.avatar, p.key AS photo"
+            "SELECT a.id, a.name, a.created, a.title, a.level, a.avatar, a.skins, p.key AS photo"
             " FROM accounts a LEFT JOIN photos p ON p.account = a.id WHERE a.id = ?",
             (account_id,)).fetchone()
         if row is None:
             return None
         account = dict(row)
         account["photo"] = photo_url(account["photo"]) if account["photo"] else None
+        account["skins"] = account["skins"] or cosmetics.NO_SKINS
         return account
 
     def _open_session(self, account_id: int) -> str:

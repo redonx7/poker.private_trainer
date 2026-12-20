@@ -59,7 +59,7 @@ python -m pytest
 | `poker/preflop.py` | Classement des 169 mains de départ, fourchettes, calcul des chances |
 | `poker/odds.py` | Chances de gagner de chaque main pendant un tapis, carte après carte |
 | `poker/personas.py` | Adversaires de l'entraîneur : personnages, styles de jeu, répliques |
-| `poker/cosmetics.py` | Avatars dessinés et photos : bornes des traits, éléments à gagner, formats d'image acceptés |
+| `poker/cosmetics.py` | Avatars dessinés, skins et photos : bornes, éléments à gagner, formats d'image acceptés |
 | `poker/review.py` | Review : rejoue chaque main et note les cas clairs. Tous les seuils sont en haut du fichier |
 | `poker/trainer.py` | Entraîneur : situations tirées au hasard, notées par la review |
 | `poker/bots.py` | Stratégie et styles des bots ajoutés depuis l'interface |
@@ -70,7 +70,7 @@ python -m pytest
 | `poker/limits.py` | Compteurs des freins contre les abus |
 | `poker/server.py` | Serveur web, messages, comptes, freins contre les abus, en-têtes de sécurité |
 | `static/` | Interface (HTML, CSS, JavaScript) |
-| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff, du 2 contre 2, des comptes, des sauvegardes, des tournois, des niveaux et des surnoms, des chances pendant un tapis, des avatars et des photos, des adversaires de l'entraîneur |
+| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff, du 2 contre 2, des comptes, des sauvegardes, des tournois, des niveaux et des surnoms, des chances pendant un tapis, des avatars, des skins et des photos, des adversaires de l'entraîneur |
 | `bots.py` | Bots externes, pour tester le réseau |
 | `Dockerfile`, `docker-compose.yml`, `deploy/` | Mise en ligne, voir [DEPLOIEMENT.md](DEPLOIEMENT.md) |
 
@@ -205,6 +205,31 @@ Comme les bots à personnalité des sites d'échecs, mais sans le nom d'un vrai 
 - Chaque nouvelle photo a une nouvelle adresse : l'ancienne ne s'affiche plus nulle part. Retirer la photo ou supprimer le compte l'efface de la base.
 - Le menu permet de ne plus voir les photos des autres joueurs : leur avatar dessiné s'affiche à la place. On peut aussi masquer la photo d'une seule personne depuis sa fiche.
 
+### Skins
+
+- La fenêtre « Apparence » (accueil, compte ou menu de la table) change le tapis, le dos des cartes, leurs faces et le cadre de l'avatar. Toute la page sert d'aperçu tant qu'on n'a pas enregistré.
+- Le tapis et les cartes ne changent que sa propre table. Le cadre se voit de tous les joueurs.
+- Libres dès le départ : 4 tapis, 3 dos, 2 faces, 2 cadres. Les autres se gagnent, jamais en boutique :
+
+| Skin | Ce qu'il faut |
+| --- | --- |
+| Tapis Lagon | niveau initié |
+| Dos Soleil, cartes Ivoire | niveau régulier |
+| Tapis Velours, cadre Or | niveau solide |
+| Cartes de Nuit | niveau expert |
+| Tapis Cuir et or, Halo du maître (animé) | niveau maître |
+| Tapis Aurore (animé) | surnom la Comète |
+| Tapis Braise (animé) | surnom le Phénix |
+| Dos Rose des vents | surnom la Boussole |
+| Dos Couronne | surnom la Couronne |
+| Dos Constellation | surnom la Sentinelle |
+| Cadre Éclair (animé) | surnom l'Éclair |
+| Cadre Orage (animé) | surnom la Tempête |
+| Cadre Lauriers | surnom le Pilier |
+
+- Avec un compte, le serveur vérifie que chaque skin a été gagné. Sans compte, les choix restent sur l'appareil et seul un cadre libre part à la table.
+- Tout est dessiné en CSS (`static/skins.js` pose les classes) : aucune image à télécharger. Les animations s'arrêtent si le téléphone demande moins de mouvement.
+
 ## Roadmap
 
 Durées estimées pour une personne seule, à temps partiel.
@@ -299,7 +324,7 @@ Sans abonnement, sans stores et sans vocal : sur téléphone, le micro ne marche
 - [x] Adversaires à personnalité dans l'entraîneur : 8 personnages inventés, chacun avec un style de jeu réel
 - [x] Avatars dessinés, avec des éléments gagnés en jouant
 - [x] Photos de profil, masquables
-- [ ] Skins : tapis, dos de cartes, jeux de cartes et jetons, certains libres, les plus beaux gagnés en jouant
+- [x] Skins : tapis, dos et faces des cartes, cadres d'avatar ; certains libres, les plus beaux gagnés en jouant
 - [ ] Emotes spéciales et animations évolutives
 
 ## Technique
