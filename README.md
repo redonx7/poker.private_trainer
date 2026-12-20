@@ -230,6 +230,14 @@ Comme les bots à personnalité des sites d'échecs, mais sans le nom d'un vrai 
 - Avec un compte, le serveur vérifie que chaque skin a été gagné. Sans compte, les choix restent sur l'appareil et seul un cadre libre part à la table.
 - Tout est dessiné en CSS (`static/skins.js` pose les classes) : aucune image à télécharger. Les animations s'arrêtent si le téléphone demande moins de mouvement.
 
+### Réactions spéciales et célébrations
+
+- En plus des 8 réactions de base, 8 réactions spéciales se gagnent : 🚀 Décollage (niveau initié), 🤝 Bien joué (régulier), 🧊 Sang-froid (solide), 🎩 Chapeau bas (maître), 👑 Royal (la Couronne), ⚡ Éclair (l'Éclair), 🌪️ Tempête (la Tempête), 🌅 Renaissance (le Phénix). Le serveur refuse celles qui n'ont pas été gagnées.
+- Une réaction spéciale jaillit de l'avatar et traverse la table : les fusées décollent, la tempête tourbillonne, les autres éclatent en gerbe.
+- Les gros pots se fêtent, et plus fort quand ils grossissent : une gerbe de jetons à partir de 30 grosses blinds, plus dense à 60, et « Pot géant ! » à 120.
+- Un niveau ou un surnom gagné ouvre une fenêtre de fête, avec la liste de ce qu'il débloque : éléments d'avatar, skins et réactions.
+- Tout s'arrête si le téléphone demande moins de mouvement.
+
 ## Roadmap
 
 Durées estimées pour une personne seule, à temps partiel.
@@ -325,7 +333,7 @@ Sans abonnement, sans stores et sans vocal : sur téléphone, le micro ne marche
 - [x] Avatars dessinés, avec des éléments gagnés en jouant
 - [x] Photos de profil, masquables
 - [x] Skins : tapis, dos et faces des cartes, cadres d'avatar ; certains libres, les plus beaux gagnés en jouant
-- [ ] Emotes spéciales et animations évolutives
+- [x] Réactions spéciales gagnées en jouant, gros pots et montées de niveau fêtés
 
 ## Technique
 

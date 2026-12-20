@@ -92,5 +92,15 @@ const sounds = (() => {
         tone(frequency, { delay: i * 0.085, decay: 0.32, peak: 0.07, type: "triangle" }));
     },
     emote() { tone(880, { decay: 0.08, peak: 0.05, to: 1320, type: "sine" }); },
+    // Une cascade de jetons, plus longue quand le pot est gros.
+    shower(strength = 1) {
+      for (let i = 0; i < 4 + strength * 4; i++) this.chips(0.08 + i * 0.07 + Math.random() * 0.03);
+    },
+    // Une fanfare courte : niveau ou surnom gagné.
+    fanfare() {
+      [392, 523, 659, 784, 1047, 1319].forEach((frequency, i) =>
+        tone(frequency, { delay: i * 0.09, decay: i === 5 ? 0.7 : 0.25, peak: 0.07, type: "triangle" }));
+      tone(1568, { delay: 0.6, decay: 0.9, peak: 0.04, type: "sine" });
+    },
   };
 })();

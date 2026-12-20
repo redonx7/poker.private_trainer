@@ -34,6 +34,18 @@ const EMOTES = {
   cool: ["😎", "Tranquille"],
   luck: ["🍀", "Bonne chance"],
 };
+// Les réactions spéciales, gagnées en jouant (poker/cosmetics.py) : elles traversent la table.
+const SPECIAL_EMOTES = {
+  rocket: ["🚀", "Décollage"],
+  handshake: ["🤝", "Bien joué"],
+  ice: ["🧊", "Sang-froid"],
+  hat: ["🎩", "Chapeau bas"],
+  crown: ["👑", "Royal"],
+  bolt: ["⚡", "Éclair"],
+  storm: ["🌪️", "Tempête"],
+  sunrise: ["🌅", "Renaissance"],
+};
+const emoteOf = (key) => EMOTES[key] || SPECIAL_EMOTES[key];
 const EMOTE_TIME = 2600; // ms d'affichage d'une bulle
 const EMOTE_GAP = 3000; // ms entre deux réactions, comme sur le serveur
 
@@ -791,6 +803,46 @@ function payWinners(table, instant) {
   });
   if (table.result.winners.some((w) => w.pid === state.me || (w.team && w.team === state.team))) sounds.win();
   else sounds.chips(0.1);
+  // Plus le pot est gros, plus la fête est grande.
+  const big = table.blinds[1] || 1;
+  const top = Math.max(...table.result.winners.map((w) => w.amount));
+  const strength = BIG_POTS.filter((step) => top >= step * big).length;
+  const winner = table.result.winners.find((w) => w.amount === top);
+  if (strength) setTimeout(() => celebratePot(winner.pid, strength), 450);
+}
+
+const BIG_POTS = [30, 60, 120]; // en grosses blinds : pluie de jetons, puis plus dense, puis « Pot géant »
+
+// Des jetons jaillissent de l'avatar du gagnant et retombent autour de lui.
+function celebratePot(pid, strength) {
+  const at = centerOf(document.querySelector(`[data-player="${pid}"] .avatar`));
+  if (!at) return;
+  sounds.shower(strength);
+  const count = [0, 12, 22, 36][strength];
+  for (let i = 0; i < count; i++) {
+    const piece = h("span", { class: "spark-chip", "aria-hidden": "true", style: `--c:${CHIP_COLORS[i % CHIP_COLORS.length]}` });
+    piece.style.left = `${at.x}px`;
+    piece.style.top = `${at.y}px`;
+    document.body.append(piece);
+    const dx = (Math.random() - 0.5) * (120 + strength * 70);
+    const rise = 60 + Math.random() * (50 + strength * 40);
+    const fall = 40 + Math.random() * 80;
+    const spin = (Math.random() - 0.5) * 1080;
+    const animation = piece.animate([
+      { transform: "translate(-50%, -50%) scale(.5)", opacity: 0 },
+      { transform: `translate(calc(-50% + ${dx * 0.5}px), calc(-50% - ${rise}px)) rotateX(${spin / 2}deg) scale(1)`, opacity: 1, offset: 0.4 },
+      { transform: `translate(calc(-50% + ${dx}px), calc(-50% + ${fall}px)) rotateX(${spin}deg) scale(.9)`, opacity: 0 },
+    ], { duration: 1300 + Math.random() * 500, delay: Math.random() * 260 * strength, easing: "cubic-bezier(.25, .6, .45, 1)", fill: "both" });
+    animation.onfinish = animation.oncancel = () => piece.remove();
+  }
+  if (strength >= 3) {
+    const banner = h("div", { class: "pot-banner", role: "status" }, "Pot géant !");
+    document.querySelector(".felt")?.append(banner);
+    setTimeout(() => banner.remove(), 2600);
+  }
+  const box = document.querySelector(`[data-player="${pid}"] .avatar`);
+  box?.animate([{ transform: "scale(1)" }, { transform: `scale(${1 + strength * 0.08})` }, { transform: "scale(1)" }],
+    { duration: 600, easing: "ease-out" });
 }
 
 // ---------- Réactions ----------
@@ -809,8 +861,8 @@ function bubble(pid) {
     return null;
   }
   if (shown.text) return h("span", { class: "bubble text", style: `animation-delay:-${age}ms` }, shown.text);
-  const [glyph, label] = EMOTES[shown.emote];
-  return h("span", { class: "bubble", role: "img", "aria-label": label, style: `animation-delay:-${age}ms` }, glyph);
+  const [glyph, label] = emoteOf(shown.emote);
+  return h("span", { class: `bubble${SPECIAL_EMOTES[shown.emote] ? " special" : ""}`, role: "img", "aria-label": label, style: `animation-delay:-${age}ms` }, glyph);
 }
 
 // ---------- Conseils entre alliés (2 contre 2) ----------
@@ -867,10 +919,11 @@ function advicePanel(turnPlayer) {
 }
 
 function showEmote({ pid, emote }) {
-  if (!EMOTES[emote] || !state) return;
+  if (!emoteOf(emote) || !state) return;
   if (pid !== state.me && !prefs.emotes) return;
   bubbles.set(pid, { emote, at: Date.now() });
   sounds.emote();
+  if (SPECIAL_EMOTES[emote]) burst(pid, emote);
   // Sans tout réafficher : un clic en cours ne doit pas se perdre.
   const avatarBox = document.querySelector(`[data-player="${pid}"] .avatar`);
   if (avatarBox) {
@@ -887,6 +940,47 @@ function showSay({ pid, text }) {
   if (avatarBox) {
     avatarBox.querySelector(".bubble")?.remove();
     avatarBox.append(bubble(pid));
+  }
+}
+
+// Une réaction spéciale : des copies jaillissent de l'avatar et traversent la table.
+function burst(pid, emote) {
+  if (reducedMotion) return;
+  const from = centerOf(document.querySelector(`[data-player="${pid}"] .avatar`));
+  if (!from) return;
+  const [glyph] = SPECIAL_EMOTES[emote];
+  const count = 9;
+  for (let i = 0; i < count; i++) {
+    const piece = h("span", { class: "burst", "aria-hidden": "true" }, glyph);
+    piece.style.left = `${from.x}px`;
+    piece.style.top = `${from.y}px`;
+    document.body.append(piece);
+    let frames;
+    const spread = 90 + Math.random() * 90;
+    if (emote === "rocket") {
+      // Les fusées décollent vers le haut, en éventail.
+      const dx = (i - (count - 1) / 2) * 22;
+      frames = [{ transform: "translate(-50%, -50%) scale(.4)", opacity: 0 },
+        { transform: `translate(calc(-50% + ${dx * 0.3}px), -50%) scale(1)`, opacity: 1, offset: 0.15 },
+        { transform: `translate(calc(-50% + ${dx}px), calc(-50% - ${spread * 2}px)) scale(.8)`, opacity: 0 }];
+    } else if (emote === "storm") {
+      // La tempête tourne autour de l'avatar avant de s'éloigner.
+      const start = (i / count) * 360;
+      frames = [0, 0.25, 0.5, 0.75, 1].map((t) => {
+        const angle = ((start + t * 540) * Math.PI) / 180;
+        const radius = 20 + t * spread;
+        return { transform: `translate(calc(-50% + ${Math.cos(angle) * radius}px), calc(-50% + ${Math.sin(angle) * radius}px)) rotate(${t * 720}deg)`, opacity: t < 0.8 ? 1 : 0, offset: t };
+      });
+    } else {
+      const angle = (i / count) * Math.PI * 2 + Math.random() * 0.4;
+      const dx = Math.cos(angle) * spread;
+      const dy = Math.sin(angle) * spread;
+      frames = [{ transform: "translate(-50%, -50%) scale(.3)", opacity: 0 },
+        { transform: `translate(calc(-50% + ${dx * 0.35}px), calc(-50% + ${dy * 0.35}px)) scale(1.15)`, opacity: 1, offset: 0.2 },
+        { transform: `translate(calc(-50% + ${dx}px), calc(-50% + ${dy + 30}px)) scale(.7) rotate(${(Math.random() - 0.5) * 90}deg)`, opacity: 0 }];
+    }
+    const animation = piece.animate(frames, { duration: 1500 + Math.random() * 400, delay: i * 40, easing: "cubic-bezier(.2, .7, .3, 1)", fill: "both" });
+    animation.onfinish = animation.oncancel = () => piece.remove();
   }
 }
 
@@ -907,7 +1001,11 @@ function emotePicker() {
   return h("div", { class: "emotes" },
     emoteMenu && h("div", { class: "emote-menu", role: "menu", "aria-label": "Réactions" },
       Object.entries(EMOTES).map(([key, [glyph, label]]) =>
-        h("button", { role: "menuitem", "aria-label": label, title: label, onclick: () => sendEmote(key) }, glyph))),
+        h("button", { role: "menuitem", "aria-label": label, title: label, onclick: () => sendEmote(key) }, glyph)),
+      (state.special_emotes || []).map((key) => {
+        const [glyph, label] = SPECIAL_EMOTES[key];
+        return h("button", { role: "menuitem", class: "special", "aria-label": label, title: label, onclick: () => sendEmote(key) }, glyph);
+      })),
     h("button", {
       class: "emote-toggle",
       "aria-label": "Envoyer une réaction",
@@ -2617,15 +2715,52 @@ function appearanceEntry(refresh) {
     icon("next"));
 }
 
-function showAward({ level, titles }) {
-  const parts = [];
-  if (level) parts.push(`Tu passes au niveau ${level} !`);
-  if (titles.length) {
-    const names = listing(titles);
-    parts.push(titles.length > 1 ? `Nouveaux surnoms : ${names}.` : `Nouveau surnom : ${names}.`);
-    parts.push("À porter depuis ton compte.");
+// Ce qu'un niveau ou un surnom vient d'ouvrir, d'après le catalogue du serveur.
+function unlockedBy(rewards, needs) {
+  const found = [];
+  for (const item of rewards.avatar || []) {
+    if (!needs.has(item.need)) continue;
+    const trait = Avatars.TRAITS.find(([key]) => key === item.trait);
+    if (trait) found.push(`${trait[2][item.value]} (avatar)`);
   }
-  if (parts.length) toast(parts.join(" "), 7000);
+  for (const item of rewards.skins || []) {
+    if (!needs.has(item.need)) continue;
+    const family = Skins.FAMILIES.find(([key]) => key === item.trait);
+    if (family) found.push(`${family[2][item.value]} (${family[1].toLowerCase()})`);
+  }
+  for (const item of rewards.emotes || []) {
+    if (needs.has(item.need) && SPECIAL_EMOTES[item.emote]) found.push(`${SPECIAL_EMOTES[item.emote].join(" ")} (réaction)`);
+  }
+  return found;
+}
+
+// Un niveau ou un surnom gagné : une vraie fête, avec ce qui vient de s'ouvrir.
+async function showAward({ level, titles }) {
+  if (!level && !titles.length) return;
+  const needs = new Set([level && `niveau ${level}`, ...titles.map((title) => `surnom ${title}`)].filter(Boolean));
+  const rewards = await loadRewards(true);
+  const unlocked = unlockedBy(rewards, needs);
+  sounds.fanfare();
+  const dialog = h("dialog", { class: "award", "aria-label": "Récompense", onclose: () => dialog.remove() });
+  const confetti = h("div", { class: "confetti", "aria-hidden": "true" },
+    reducedMotion ? [] : Array.from({ length: 36 }, (_, i) => h("i", {
+      style: `--x:${Math.random() * 100}%;--d:${(Math.random() * 0.9).toFixed(2)}s;--r:${Math.round(Math.random() * 720 - 360)}deg;`
+        + `--c:${["#e0a84a", "#f2836a", "#7fb2e5", "#8fd18a", "#c39be8", "#faf8f2"][i % 6]}`,
+    })));
+  dialog.append(confetti, h("div", { class: "stack" },
+    h("div", { class: "award-badge", "aria-hidden": "true" }, level ? "★" : "✦"),
+    level && h("h2", {}, `Niveau ${level} !`),
+    titles.length > 0 && h(level ? "p" : "h2", { class: level ? "award-title" : "" },
+      titles.length > 1 ? `Nouveaux surnoms : ${listing(titles)}` : `Nouveau surnom : ${titles[0]}`),
+    titles.length > 0 && h("p", { class: "small muted" }, "À porter depuis ton compte."),
+    unlocked.length > 0 && h("div", { class: "award-unlocks" },
+      h("p", { class: "small muted" }, "Tu viens de débloquer :"),
+      h("ul", {}, unlocked.map((name) => h("li", {}, name)))),
+    h("div", { class: "row" },
+      unlocked.length > 0 ? h("button", { onclick: () => { dialog.close(); showAppearance(state ? render : null); } }, "Apparence") : h("span"),
+      h("button", { class: "main", onclick: () => dialog.close() }, "Super !"))));
+  document.body.append(dialog);
+  dialog.showModal();
 }
 
 async function logout() {

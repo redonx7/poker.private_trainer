@@ -53,6 +53,18 @@ LOCKED_SKINS = {
     ("frame", 6): {"title": "pilier"},  # lauriers : surnom le Pilier
 }
 
+# Les réactions spéciales, en plus des 8 de base (poker/room.py) : elles traversent la table.
+SPECIAL_EMOTES = {
+    "rocket": {"level": 1},  # 🚀 Décollage : niveau initié
+    "handshake": {"level": 2},  # 🤝 Bien joué : niveau régulier
+    "ice": {"level": 3},  # 🧊 Sang-froid : niveau solide
+    "hat": {"level": 5},  # 🎩 Chapeau bas : niveau maître
+    "crown": {"title": "couronne"},  # 👑 Royal : surnom la Couronne
+    "bolt": {"title": "eclair"},  # ⚡ Éclair : surnom l'Éclair
+    "storm": {"title": "tempete"},  # 🌪️ Tempête : surnom la Tempête
+    "sunrise": {"title": "phenix"},  # 🌅 Renaissance : surnom le Phénix
+}
+
 # Les photos de profil : le téléphone les réduit à 160 pixels avant l'envoi.
 PHOTO_MAX = 64 * 1024  # octets
 PHOTO_TYPES = {"jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
@@ -154,6 +166,11 @@ def guest_frame(value) -> int:
     return value if ("frame", value) not in LOCKED_SKINS else 0
 
 
+def special_emotes(level: int = 0, titles=()) -> list[str]:
+    """Les réactions spéciales gagnées, dans l'ordre de SPECIAL_EMOTES."""
+    return [key for key, rule in SPECIAL_EMOTES.items() if unlocked(rule, level, titles)]
+
+
 def catalog(level: int = 0, titles=()) -> dict:
     """Ce qui se gagne, avec ce qu'il faut pour l'avoir et si c'est déjà gagné."""
     return {
@@ -164,5 +181,9 @@ def catalog(level: int = 0, titles=()) -> dict:
         "skins": [
             {"trait": key, "value": value, "need": requirement(rule), "open": unlocked(rule, level, titles)}
             for (key, value), rule in LOCKED_SKINS.items()
+        ],
+        "emotes": [
+            {"emote": key, "need": requirement(rule), "open": unlocked(rule, level, titles)}
+            for key, rule in SPECIAL_EMOTES.items()
         ],
     }

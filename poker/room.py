@@ -8,7 +8,7 @@ import time
 import unicodedata
 from datetime import datetime
 
-from . import bots, levels, odds, personas, review
+from . import bots, cosmetics, levels, odds, personas, review
 from .blindbluff import BlindBluffTable
 from .duo import TEAM_LABELS, TEAMS, DuoTable, team_name
 from .engine import PokerError, Table
@@ -123,6 +123,7 @@ class Member:
         self.persona: str | None = None  # un adversaire de l'entraîneur (voir poker/personas.py)
         self.photo: str | None = None  # l'adresse de sa photo de profil, avec un compte
         self.frame = 0  # le cadre de son avatar, vu de tous (voir poker/cosmetics.py)
+        self.rewards: tuple[int, frozenset] = (0, frozenset())  # niveau et surnoms gagnés, avec un compte
 
     @property
     def present(self) -> bool:
@@ -644,13 +645,16 @@ class Room:
         await self.send(member, {"type": "review_details", "details": mine["details"], "hands": mine["hands"]})
 
     async def _emote(self, member: Member, emote):
-        if emote not in EMOTES:
+        special = emote in cosmetics.SPECIAL_EMOTES
+        if not special and emote not in EMOTES:
             raise PokerError("Cette réaction n'existe pas.")
+        if special and emote not in cosmetics.special_emotes(*member.rewards):
+            raise PokerError(f"Réaction à gagner : il faut le {cosmetics.requirement(cosmetics.SPECIAL_EMOTES[emote])}.")
         now = time.monotonic()
         if now - member.last_emote < EMOTE_GAP * self.speed:
             raise PokerError("Une réaction toutes les 3 secondes, pas plus.")
         member.last_emote = now
-        event = {"type": "emote", "pid": member.pid, "emote": emote}
+        event = {"type": "emote", "pid": member.pid, "emote": emote, "special": special}
         await asyncio.gather(*(self.send(m, event) for m in self._sockets()))
 
     def _host_only(self, member: Member):
@@ -1229,6 +1233,7 @@ class Room:
             "code": self.code,
             "state": self.state,
             "challenge": self.challenge,
+            "special_emotes": cosmetics.special_emotes(*member.rewards),
             "me": member.pid,
             "team": team,
             "host": self.host,

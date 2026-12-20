@@ -99,6 +99,8 @@ def announce(account: int, award: dict):
     for room, member in account_members(account):
         if level:
             member.level = level
+        best = max(member.rewards[0], award["level"] if award["level"] is not None else 0)
+        member.rewards = (best, member.rewards[1] | set(award["titles"]))
         if member.socket is not None and loop is not None:
             background(loop.create_task(room.send(member, message)))
 
@@ -615,6 +617,8 @@ async def serve(ws: WebSocket, ip: str):
                 member.avatar = account["avatar"]
                 member.photo = account["photo"]
                 member.frame = cosmetics.frame_of(account["skins"])
+                level, titles = await asyncio.to_thread(store().rewards, account["id"])
+                member.rewards = (level, frozenset(titles))
             elif member.account is None and not member.bot:
                 if "avatar" in hello:
                     member.avatar = cosmetics.guest_avatar(hello["avatar"])

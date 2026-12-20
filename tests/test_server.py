@@ -518,7 +518,7 @@ def test_emotes_reach_everyone_but_not_too_often():
         for member, socket in zip((a, b), sockets):
             await room.connect(member, socket)
         await room.handle(a, {"type": "emote", "emote": "clap"})
-        assert sockets[1].last == {"type": "emote", "pid": a.pid, "emote": "clap"}
+        assert sockets[1].last == {"type": "emote", "pid": a.pid, "emote": "clap", "special": False}
         with pytest.raises(PokerError):
             await room.handle(a, {"type": "emote", "emote": "laugh"})  # trop tôt
         with pytest.raises(PokerError):

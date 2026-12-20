@@ -213,3 +213,34 @@ def test_the_account_keeps_its_skins_and_others_see_the_frame(client):
             if seen["Ana"] is None:
                 break
         assert seen["Ana"] is None
+
+
+# ---------- Réactions spéciales ----------
+
+def test_special_emotes_are_won_by_playing():
+    assert cosmetics.special_emotes() == []
+    assert cosmetics.special_emotes(level=2) == ["rocket", "handshake"]
+    assert "crown" in cosmetics.special_emotes(titles={"couronne"})
+    emotes = {item["emote"]: item for item in cosmetics.catalog(level=1)["emotes"]}
+    assert emotes["rocket"]["open"] and not emotes["hat"]["open"] and emotes["hat"]["need"] == "niveau maître"
+
+
+def test_only_won_special_emotes_reach_the_table(client):
+    data = client.post("/api/account/signup", json={"name": "Ana", "password": "secret-123", "adult": True}).json()
+    server.accounts.db.execute("UPDATE accounts SET level = 3 WHERE id = ?", (data["account"]["id"],))
+    code = client.post("/api/rooms", json={}).json()["code"]
+    with client.websocket_connect("/ws") as ana, client.websocket_connect("/ws") as ben:
+        ana.send_json({"code": code, "session": data["token"]})
+        ana.receive_json()
+        assert ana.receive_json()["special_emotes"] == ["rocket", "handshake", "ice"]
+        ben.send_json({"code": code, "name": "Ben", "adult": True})
+        ben.receive_json()
+        assert ben.receive_json()["special_emotes"] == []
+        ben.send_json({"type": "emote", "emote": "ice"})
+        while (message := ben.receive_json())["type"] != "error":
+            pass
+        assert "niveau solide" in message["message"]
+        ana.send_json({"type": "emote", "emote": "ice"})
+        while (message := ben.receive_json())["type"] != "emote":
+            pass
+        assert message["emote"] == "ice" and message["special"] is True
