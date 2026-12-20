@@ -1508,6 +1508,7 @@ function actionPanel(me, legal) {
     raiseButton.replaceChildren(word, h("small", {}, chips(raise.amount)));
     presetButtons.forEach((b) => b.classList.toggle("picked", Number(b.dataset.amount) === raise.amount));
   }
+  slider.addEventListener("pointerdown", () => { sliding = state.turn_id; });
   slider.addEventListener("input", () => {
     const value = Number(slider.value);
     // On avance par petite blind, sauf tout au bout du curseur.
@@ -3201,8 +3202,29 @@ function tournamentPeople(item) {
 
 // ---------- Démarrage ----------
 
+// Le doigt sur le curseur de mise : la table attend qu'il se lève pour se redessiner,
+// sinon le curseur serait remplacé en plein geste. Un nouveau tour passe quand même.
+let sliding = null; // le tour pendant lequel le curseur est tenu
+let renderLater = false;
+
+function releaseSlider() {
+  if (sliding === null) return;
+  sliding = null;
+  if (renderLater) {
+    renderLater = false;
+    render();
+  }
+}
+for (const type of ["pointerup", "pointercancel"]) addEventListener(type, releaseSlider);
+
 function render() {
   if (!state) return;
+  if (sliding !== null && state.state === "playing" && state.turn_id === sliding) {
+    renderLater = true;
+    return;
+  }
+  sliding = null;
+  renderLater = false;
   if (state.state !== "playing") {
     dealHand = null; // une revanche repart de la main 1
     freshView = false; // la première main sera distribuée sous nos yeux
