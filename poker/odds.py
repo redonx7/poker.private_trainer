@@ -27,17 +27,18 @@ BUDGET = 8000  # le flop qui sort carte par carte : 1 ou 2 cartes posées
 DECK = [Card(rank, suit) for rank in range(2, 15) for suit in SUITS]
 
 
-def chances(hands: dict, board: list, rng=None, budget: int | None = None) -> dict:
+def chances(hands: dict, board: list, rng=None, budget: int | None = None, size: int = 5) -> dict:
     """Les chances de gagner (en %) de chaque main, avec ce tableau déjà sorti.
 
-    hands : pid -> cartes de la main (2, ou 4 pour une équipe du 2 contre 2).
+    hands : pid -> cartes de la main (2, ou 4 pour une équipe du jeu en équipes).
+    size : les cartes du tableau complet (5 en Hold'em, 3 dans le jeu en équipes).
     Le calcul est exact quand il reste peu de tableaux possibles (au turn, au
     flop) ; avant, il se fait par tirages au hasard. Un tirage ne prouve pas
     qu'une main est morte ou gagnée d'avance : il ne donne jamais 0 ni 100.
     """
     known = {card for cards in hands.values() for card in cards} | set(board)
     deck = [card for card in DECK if card not in known]
-    missing = 5 - len(board)
+    missing = size - len(board)
     exact = comb(len(deck), missing) <= EXACT_LIMIT
     if exact:
         total = comb(len(deck), missing)
@@ -67,7 +68,9 @@ def chances(hands: dict, board: list, rng=None, budget: int | None = None) -> di
 
 
 def runout(hands: dict, board: list, start: int) -> list:
-    """Les chances de chaque main pour chaque nombre de cartes du tableau (0 à 5).
+    """Les chances de chaque main pour chaque nombre de cartes du tableau (0 à 5, ou 0 à 3).
+
+    board est le tableau complet : sa longueur dit combien de cartes il compte.
 
     Les cases avant start (les cartes déjà sorties pendant les mises) valent
     None. Le hasard part des cartes elles-mêmes : la même main donne toujours
@@ -75,4 +78,5 @@ def runout(hands: dict, board: list, start: int) -> list:
     """
     seed = " ".join(card.code for cards in hands.values() for card in cards)
     rng = random.Random(seed + "|" + " ".join(card.code for card in board))
-    return [chances(hands, board[:count], rng) if count >= start else None for count in range(6)]
+    size = len(board)
+    return [chances(hands, board[:count], rng, size=size) if count >= start else None for count in range(size + 1)]

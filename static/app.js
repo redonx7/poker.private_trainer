@@ -401,7 +401,7 @@ function showHome() {
     h("header", { class: "stack" },
       logo(),
       h("h1", {}, "Poker entre amis"),
-      h("p", { class: "muted" }, "Texas Hold'em, Blind Bluff et 2 contre 2, avec des jetons fictifs.")),
+      h("p", { class: "muted" }, "Texas Hold'em, Blind Bluff et jeu en équipes (2 contre 2, 2v2v2, 2v2v2v2), avec des jetons fictifs.")),
     h("div", { class: "stack" },
       avatarButton(showHome),
       ...identity.elements,
@@ -439,15 +439,19 @@ function showMessage(title, text, button, action) {
 
 let inviteBase = location.origin;
 
-const GAMES = { holdem: "Texas Hold'em", blind_bluff: "Blind Bluff", duo: "2 contre 2" };
+const GAMES = { holdem: "Texas Hold'em", blind_bluff: "Blind Bluff", duo: "En équipes" };
+// Le jeu en équipes de deux : 2, 3 ou 4 équipes (poker/duo.py).
+const TEAM_GAMES = { 2: "2 contre 2", 3: "2v2v2", 4: "2v2v2v2" };
+const gameName = (settings) => (settings.game === "duo" ? TEAM_GAMES[settings.teams] ?? GAMES.duo : GAMES[settings.game]);
 const GAME_RULES = {
   blind_bluff: "Deux cartes : une que tu es seul à voir, une que tous voient sauf toi. "
     + "Pas de cartes communes, un seul tour de mise. Une paire bat une carte haute. De 2 à 6 joueurs.",
-  duo: "Deux équipes de deux. Tu vois les cartes de ton allié et votre tapis est commun : votre main prend "
-    + "les 5 meilleures cartes parmi vos 4 et le tableau. À chaque main, un seul de vous deux décide, "
-    + "l'autre peut le conseiller. Il faut 4 joueurs.",
+  duo: "Des équipes de deux. Tu vois les cartes de ton allié et votre tapis est commun. Le tableau n'a que "
+    + "3 cartes, retournées une par une, avec un tour de mise avant la première et après chacune : votre main "
+    + "prend les 5 meilleures cartes parmi vos 4 et les 3 du tableau. À chaque main, un seul de vous deux décide, "
+    + "l'autre peut le conseiller. Toutes les équipes doivent être complètes.",
 };
-const TEAMS = ["team-a", "team-b"];
+const TEAMS = ["team-a", "team-b", "team-c", "team-d"];
 const ADVICE = { fold: "Couche-toi", check: "Checke", call: "Suis", raise: "Relance" };
 const ADVICE_TIME = 6000; // ms d'affichage d'un conseil
 
@@ -462,7 +466,7 @@ function settingsText(settings) {
   const blinds = settings.mode === "sng" || settings.rising
     ? `blinds qui montent toutes les ${settings.level_time} minutes (${SPEEDS[settings.level_time]})`
     : "blinds 10 / 20";
-  return `${GAMES[settings.game]}, ${number(settings.stack)} jetons chacun, ${blinds}, ${settings.turn_time} secondes par tour.`;
+  return `${gameName(settings)}, ${number(settings.stack)} jetons chacun, ${blinds}, ${settings.turn_time} secondes par tour.`;
 }
 
 // Un choix parmi quelques options, en boutons côte à côte.
@@ -480,6 +484,7 @@ function settingsPanel() {
   return h("section", { class: "stack box" },
     h("h2", {}, "Réglages"),
     choice("Jeu", Object.entries(GAMES), settings.game, pick("game")),
+    settings.game === "duo" && choice("Équipes", Object.entries(TEAM_GAMES).map(([n, text]) => [Number(n), text]), settings.teams, pick("teams")),
     GAME_RULES[settings.game] && h("p", { class: "small muted" }, GAME_RULES[settings.game]),
     choice("Mode", [["free", "Partie libre"], ["sng", "Sit and go"]], settings.mode, pick("mode")),
     h("p", { class: "small muted" }, sng
@@ -511,7 +516,7 @@ function lobbyList(players, isHost) {
 // 2 contre 2 : les deux équipes, et de quoi changer de camp.
 function lobbyTeams(isHost) {
   return [
-    h("div", { class: "teams" }, TEAMS.map((team, index) =>
+    h("div", { class: "teams" }, TEAMS.slice(0, state.settings.teams ?? 2).map((team, index) =>
       h("div", { class: `team-box ${team}` },
         h("h3", {}, `Équipe ${index + 1}`),
         lobbyList(state.table.players.filter((p) => p.team === team), isHost)))),
@@ -1557,6 +1562,9 @@ function actionPanel(me, legal) {
 
 const STREETS = { preflop: "Preflop", flop: "Flop", turn: "Turn", river: "River" };
 const STREET_CARDS = { preflop: [0, 0], flop: [0, 3], turn: [3, 4], river: [4, 5] };
+// Le jeu en équipes : 3 cartes communes, une à chaque rue.
+const TEAM_STREETS = { preflop: "Preflop", flop: "1re carte", turn: "2e carte", river: "3e carte" };
+const TEAM_STREET_CARDS = { preflop: [0, 0], flop: [0, 1], turn: [1, 2], river: [2, 3] };
 let historyList = null;
 
 function actionText(action) {
@@ -1603,9 +1611,10 @@ function historyHand(entry) {
       mine && h("span", { class: "small muted" }, state.team ? "Vos cartes " : "Tes cartes ", mini(mine)),
       board.length > 0 && h("span", { class: "small muted" }, "Tableau ", mini(board))),
     streets.map(({ street, actions }) => {
-      const [from, to] = STREET_CARDS[street];
+      const teams = state.table.variant === "duo";
+      const [from, to] = (teams ? TEAM_STREET_CARDS : STREET_CARDS)[street];
       return h("section", { class: "street" },
-        h("h4", {}, STREETS[street], to > from && board.length >= to && mini(board.slice(from, to))),
+        h("h4", {}, (teams ? TEAM_STREETS : STREETS)[street], to > from && board.length >= to && mini(board.slice(from, to))),
         h("ol", {}, actions.map((a) => h("li", { class: self(a.player) ? "self" : "" },
           h("b", {}, name(a.player)), " ", actionText(a)))));
     }),

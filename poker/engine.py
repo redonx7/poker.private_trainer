@@ -54,6 +54,14 @@ class Table:
     TEAM_SIZE = 1  # personnes derrière chaque place (2 en 2 contre 2)
     HOLE_CARDS = 2  # cartes distribuées à chaque place
     LAST_STREET = "river"  # après cette rue, l'abattage
+    # Les cartes posées sur le tableau à l'ouverture de chaque rue (5 en tout en Hold'em).
+    DEAL = {"flop": 3, "turn": 1, "river": 1}
+
+    @classmethod
+    def board_size(cls) -> int:
+        """Le nombre de cartes du tableau complet : 5 en Hold'em, 0 en Blind Bluff."""
+        streets = STREETS[1:STREETS.index(cls.LAST_STREET) + 1]
+        return sum(cls.DEAL[street] for street in streets)
 
     def __init__(self, start_stack=1000, small_blind=10, big_blind=20, rng=None, ante=0):
         self.start_stack = start_stack
@@ -322,7 +330,7 @@ class Table:
                 self.runout_from = len(self.board)
 
             self.phase = STREETS[STREETS.index(self.phase) + 1]
-            self.board += self.deck.deal(3 if self.phase == "flop" else 1)
+            self.board += self.deck.deal(self.DEAL[self.phase])
             self.current_bet = 0
             self.min_raise = self.big_blind
             for p in self.players.values():
@@ -487,7 +495,7 @@ class Table:
         return record["players"][pid]["cards"] if pid == viewer or pid in shown else None
 
     def _my_hand(self, me: Player | None) -> str:
-        if me and me.live and len(self.board) >= 3:
+        if me and me.live and self.board and len(me.cards) + len(self.board) >= 5:
             return describe(best_hand(me.cards + self.board))
         return ""
 

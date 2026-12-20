@@ -10,7 +10,7 @@ from datetime import datetime
 
 from . import bots, cosmetics, levels, odds, personas, review
 from .blindbluff import BlindBluffTable
-from .duo import TEAM_LABELS, TEAMS, DuoTable, team_name
+from .duo import TEAM_COUNTS, TEAM_LABELS, TEAMS, DuoTable, team_name
 from .engine import PokerError, Table
 from .structure import LEVELS, BlindClock
 
@@ -54,6 +54,7 @@ SETTINGS = {
     "turn_time": (30, 20, 60),  # secondes par tour
     "rising": (False, True),  # blinds qui montent en partie libre
     "level_time": (5, 3, 10),  # minutes par niveau de blinds
+    "teams": TEAM_COUNTS,  # jeu en équipes : 2 contre 2, 2v2v2 ou 2v2v2v2
 }
 
 
@@ -87,10 +88,11 @@ def review_numbers(report: dict | None) -> dict:
     }
 
 
-def capacity(game: str) -> int:
+def capacity(settings: dict) -> int:
     """Le nombre de personnes qui peuvent s'asseoir pour ce jeu."""
-    table = GAMES[game]
-    return table.MAX_SEATS * table.TEAM_SIZE
+    table = GAMES[settings["game"]]
+    seats = settings["teams"] if table is DuoTable else table.MAX_SEATS
+    return seats * table.TEAM_SIZE
 
 
 def check_settings(changes: dict, current: dict | None = None) -> dict:
@@ -150,7 +152,7 @@ class Room:
         self.challenge = challenge
         self.settings = check_settings(settings or {})
         # 2 contre 2 : équipe -> pids de ses membres, dans l'ordre des places
-        self.teams: dict[str, list[str]] = {team: [] for team in TEAMS} if self.duo else {}
+        self.teams: dict[str, list[str]] = {team: [] for team in self.team_keys}
         self.table = self._new_table()
         self.clock = self._new_clock()
         self.places = {}  # sit and go : pid -> place et bilan des joueurs éliminés
@@ -201,14 +203,20 @@ class Room:
         return self.settings["game"] == "duo"
 
     @property
+    def team_keys(self) -> tuple[str, ...]:
+        """Les équipes de la partie, dans l'ordre : aucune hors du jeu en équipes."""
+        return TEAMS[:self.settings["teams"]] if self.duo else ()
+
+    @property
     def max_players(self) -> int:
-        return 2 if self.challenge else capacity(self.settings["game"])
+        return 2 if self.challenge else capacity(self.settings)
 
     def _new_table(self) -> Table:
-        table = GAMES[self.settings["game"]](start_stack=self.settings["stack"])
-        if self.duo:
-            for team in TEAMS:
-                table.add_player(team, TEAM_LABELS[team])
+        if not self.duo:
+            return GAMES[self.settings["game"]](start_stack=self.settings["stack"])
+        table = DuoTable(start_stack=self.settings["stack"], teams=self.settings["teams"])
+        for team in self.team_keys:
+            table.add_player(team, TEAM_LABELS[team])
         return table
 
     def _reseat(self):
@@ -219,13 +227,14 @@ class Room:
                 self.table.add_player(pid, member.name)
             return
         old = self.teams
-        self.teams = {team: [pid for pid in old.get(team, []) if pid in self.members] for team in TEAMS}
+        self.teams = {team: [pid for pid in old.get(team, []) if pid in self.members][:DuoTable.TEAM_SIZE]
+                      for team in self.team_keys}
         for member in self.members.values():
             member.since = -1  # nouvelle table : les numéros de main repartent de zéro
         for pid in self.members:
             if self._team_of(pid) is None:
                 self.teams[self._free_team()].append(pid)
-        for team in TEAMS:
+        for team in self.team_keys:
             self._name_team(team)
 
     def _new_clock(self) -> BlindClock:
@@ -237,10 +246,11 @@ class Room:
         settings = check_settings(changes, self.settings)
         if self.challenge and settings["game"] != "holdem":
             raise PokerError("Un défi se joue au Texas Hold'em.")
-        seats = capacity(settings["game"])
+        seats = capacity(settings)
         if len(self.members) > seats:
             raise PokerError(f"Ce jeu se joue à {seats} au plus : retire des joueurs d'abord.")
-        new_game = settings["game"] != self.settings["game"]
+        new_game = settings["game"] != self.settings["game"] or (
+            settings["game"] == "duo" and settings["teams"] != self.settings["teams"])
         if new_game and self.state != "lobby":
             raise PokerError("Le jeu se choisit dans le salon.")  # la table et les équipes en dépendent
         self.settings = settings
@@ -267,7 +277,7 @@ class Room:
 
     def _free_team(self) -> str:
         """L'équipe qui a le moins de membres, la première en cas d'égalité."""
-        return min(TEAMS, key=lambda team: len(self.teams[team]))
+        return min(self.team_keys, key=lambda team: len(self.teams[team]))
 
     def _name_team(self, team: str):
         player = self.table.players.get(team)
@@ -314,15 +324,19 @@ class Room:
         return team
 
     def _switch_team(self, member: Member):
-        """Passe dans l'autre équipe, à la place d'un bot si elle est complète."""
+        """Passe dans l'équipe suivante qui a de la place, sinon à la place d'un bot."""
         if not self.duo or self.state != "lobby":
-            raise PokerError("Les équipes se choisissent dans le salon du 2 contre 2.")
+            raise PokerError("Les équipes se choisissent dans le salon du jeu en équipes.")
         mine = self._team_of(member.pid)
-        other = next(team for team in TEAMS if team != mine)
-        if len(self.teams[other]) >= DuoTable.TEAM_SIZE:
-            bot = next((pid for pid in self.teams[other] if self.members[pid].bot), None)
-            if bot is None:
-                raise PokerError("L'autre équipe est complète.")
+        keys = self.team_keys
+        start = keys.index(mine)
+        after = [keys[(start + step) % len(keys)] for step in range(1, len(keys))]
+        other = next((team for team in after if len(self.teams[team]) < DuoTable.TEAM_SIZE), None)
+        if other is None:
+            other, bot = next(((team, pid) for team in after for pid in self.teams[team] if self.members[pid].bot),
+                              (None, None))
+            if other is None:
+                raise PokerError("Les autres équipes sont complètes.")
             self.teams[other].remove(bot)
             self.teams[mine].append(bot)
         self.teams[mine].remove(member.pid)
@@ -1173,7 +1187,7 @@ class Room:
             cards = entry["cards"]
             for index, pid in enumerate(people):
                 lead = pid == captains[team]
-                seat = 2 * index + TEAMS.index(team)  # les alliés sont face à face
+                seat = len(self.team_keys) * index + self.team_keys.index(team)  # les alliés sont face à face
                 if lead:
                     seats[entry["seat"]] = seat
                 players.append({

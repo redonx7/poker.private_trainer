@@ -948,12 +948,14 @@ dialog.wide { width: min(560px, calc(100vw - 24px)); padding: 0; }
 }
 
 /* ---------- 2 contre 2 ---------- */
-:root { --team-a: #7fb2e5; --team-b: #c39be8; }
+:root { --team-a: #7fb2e5; --team-b: #c39be8; --team-c: #7fd1a0; --team-d: #eda46b; }
 .team-a { --team: var(--team-a); }
 .team-b { --team: var(--team-b); }
+.team-c { --team: var(--team-c); }
+.team-d { --team: var(--team-d); }
 /* Une couleur par équipe, sans cacher le tour ni le gagnant (sélecteurs plus faibles). */
-:where(.team-a, .team-b) .avatar { border-color: var(--team); }
-:where(.team-a, .team-b) .plate { border-color: color-mix(in srgb, var(--team) 60%, transparent); }
+:where(.team-a, .team-b, .team-c, .team-d) .avatar { border-color: var(--team); }
+:where(.team-a, .team-b, .team-c, .team-d) .plate { border-color: color-mix(in srgb, var(--team) 60%, transparent); }
 .teams { display: grid; gap: 12px; }
 @media (min-width: 560px) { .teams { grid-template-columns: 1fr 1fr; } }
 .team-box { padding: 8px 14px 2px; border: 1px solid color-mix(in srgb, var(--team) 45%, var(--line)); border-radius: 12px; }

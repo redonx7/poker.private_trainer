@@ -297,7 +297,7 @@ def _duo_equity(table, pid, rng) -> float:
     codes = {card.code for card in known}
     unseen = [CARDS[code] for code in DECK if code not in codes]
     opponents = sum(1 for p in table._live() if p.pid != pid)
-    missing = 5 - len(table.board)
+    missing = table.board_size() - len(table.board)
     won = 0.0
     for _ in range(DUO_SAMPLES):
         # Le reste du tableau et les 4 cartes de chaque équipe adverse sont tirés au hasard.
@@ -312,16 +312,18 @@ def _duo_equity(table, pid, rng) -> float:
 
 def _duo(table, pid, legal, style, rng):
     equity = _duo_equity(table, pid, rng)
+    # La force comparée à la part équitable : 50 % à deux équipes, 33 % à trois, 25 % à quatre.
+    strength = min(1.0, equity * len(table._live()) / 2)
     can_raise = "raise" in legal
     to_call = legal["call"]
     pot = table.pot
     if to_call == 0:
-        if can_raise and (equity > DUO_VALUE and rng.random() < 0.4 + style["aggression"] / 2
+        if can_raise and (strength > DUO_VALUE and rng.random() < 0.4 + style["aggression"] / 2
                           or rng.random() < style["bluff"]):
             return _raise_to(table, legal, max(pot * rng.choice((0.5, 0.66, 0.75)), table.big_blind))
         return "check", 0
     needed = to_call / (pot + to_call)
-    if can_raise and equity > DUO_STRONG and rng.random() < style["aggression"]:
+    if can_raise and strength > DUO_STRONG and rng.random() < style["aggression"]:
         return _raise_to(table, legal, 3 * table.current_bet)
     if equity >= needed + 0.03 + style["call"]:
         return "call", 0

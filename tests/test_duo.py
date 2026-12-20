@@ -1,4 +1,4 @@
-"""2 contre 2 : main à 9 cartes, cartes de l'allié, capitaine, conseils et salle."""
+"""Jeu en équipes : main à 7 cartes, cartes de l'allié, capitaine, conseils, salle, 2v2v2 et 2v2v2v2."""
 
 import asyncio
 import copy
@@ -10,7 +10,10 @@ import pytest
 
 from poker import bots
 from poker.cards import Card, best_hand, score_five
-from poker.duo import TEAMS, DuoTable
+from poker.duo import TEAMS as ALL_TEAMS
+from poker.duo import DuoTable
+
+TEAMS = ALL_TEAMS[:2]  # le 2 contre 2 : deux équipes
 from poker.engine import PokerError
 from poker.room import Room
 
@@ -340,6 +343,112 @@ def test_switching_games_keeps_the_table_consistent():
         room.state = "ended"
         with pytest.raises(PokerError):
             await room.handle(host, {"type": "settings", "game": "duo"})  # seulement dans le salon
+        room.close()
+
+    asyncio.run(run())
+
+
+# ---------- 3 cartes communes, une par une, et 2v2v2 / 2v2v2v2 ----------
+
+
+def test_three_board_cards_turned_one_at_a_time_with_a_bet_round_each():
+    game = DuoTable(rng=random.Random(8))
+    for team in TEAMS:
+        game.add_player(team, team)
+    assert DuoTable.board_size() == 3
+    game.start_hand()
+    seen = []  # la rue et le tableau à chaque tour de parole
+    while game.hand_running:
+        seen.append((game.phase, len(game.board)))
+        legal = game.legal_actions(game.turn)
+        game.act(game.turn, "call" if legal["call"] else "check")
+    assert list(dict.fromkeys(seen)) == [("preflop", 0), ("flop", 1), ("turn", 2), ("river", 3)]
+    assert len(game.board) == 3 and game.result["showdown"]
+
+
+def test_the_hand_is_described_from_the_first_card():
+    game = DuoTable(rng=random.Random(2))
+    for team in TEAMS:
+        game.add_player(team, team)
+    game.start_hand()
+    me = game.players["team-a"]
+    assert game._my_hand(me) == ""  # 4 cartes : pas encore de main de 5
+    game.board = cards("Kh")
+    me.cards = cards("Kd Ks 2c 7h")
+    assert game._my_hand(me) != ""
+
+
+def test_an_all_in_runout_gives_odds_for_each_of_the_three_cards():
+    from poker import odds
+
+    hands = {"team-a": cards("As Ad 2c 3c"), "team-b": cards("Ks Kd 7h 8h")}
+    board = cards("4s 9d Jc")
+    found = odds.runout(hands, board, 0)
+    assert len(found) == 4 and all(stage is not None for stage in found)
+    assert found[0]["team-a"] > found[0]["team-b"]
+    assert found[3] == {"team-a": 100.0, "team-b": 0.0}
+
+
+@pytest.mark.parametrize("teams", [3, 4])
+def test_more_teams_fill_the_table_and_play_to_the_end(teams):
+    async def run():
+        room = Room("MULTI", settings={"game": "duo", "teams": teams, "mode": "sng"}, speed=0.01)
+        host = room.join("Ana")
+        await room.connect(host, Socket())
+        assert room.max_players == 2 * teams
+        while len(room.members) < room.max_players:
+            room.add_bot()
+        with pytest.raises(PokerError):
+            room.add_bot()
+        assert list(room.teams) == list(ALL_TEAMS[:teams])
+        assert all(len(pids) == 2 for pids in room.teams.values())
+        view = room.view(host)
+        seats = sorted(p["seat"] for p in view["table"]["players"])
+        assert seats == list(range(2 * teams))
+        # Les alliés sont face à face : la moitié de la table les sépare.
+        for pids in room.teams.values():
+            first, second = (next(p["seat"] for p in view["table"]["players"] if p["pid"] == pid) for pid in pids)
+            assert second - first == teams
+        await room.handle(host, {"type": "start"})
+        for _ in range(4000):
+            if room.state != "playing":
+                break
+            team = room.table.turn
+            if team and room.table.hand_running and room._captain(team) is host:
+                legal = room.table.legal_actions(team)
+                action = "raise" if "raise" in legal else "call" if legal["call"] else "check"
+                amount = legal["raise"]["max"] if action == "raise" else 0
+                await room.handle(host, {"type": "action", "action": action, "amount": amount, "turn_id": room.turn_id})
+            await asyncio.sleep(0.005)
+        assert room.state == "ended"
+        assert sorted(place["place"] for place in room.places.values()) == list(range(1, teams + 1))
+        assert len(room.table.records[-1]["board"]) <= 3
+        room.close()
+
+    asyncio.run(run())
+
+
+def test_changing_team_goes_round_the_teams():
+    async def run():
+        room = Room("ROUND", settings={"game": "duo", "teams": 3}, speed=0.05)
+        ana = room.join("Ana")
+        await room.connect(ana, Socket())
+        ben = room.join("Ben")
+        await room.connect(ben, Socket())
+        assert room.teams == {"team-a": [ana.pid], "team-b": [ben.pid], "team-c": []}
+        await room.handle(ana, {"type": "team"})
+        assert room._team_of(ana.pid) == "team-b"
+        await room.handle(ana, {"type": "team"})
+        assert room._team_of(ana.pid) == "team-c"
+        await room.handle(ana, {"type": "team"})
+        assert room._team_of(ana.pid) == "team-a"
+        # Passer à 4 équipes refait les équipes ; revenir à 2 avec trop de monde est refusé.
+        await room.handle(ana, {"type": "settings", "teams": 4})
+        assert list(room.teams) == list(ALL_TEAMS) and room.max_players == 8
+        for _ in range(4):
+            room.add_bot()
+        with pytest.raises(PokerError):
+            await room.handle(ana, {"type": "settings", "teams": 2})
         room.close()
 
     asyncio.run(run())

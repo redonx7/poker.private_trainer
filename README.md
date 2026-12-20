@@ -25,7 +25,7 @@ Ouvre `http://localhost:8000`, crée une table et partage le lien. Les télépho
 
 **Blind Bluff :** dans le salon, choisis le jeu « Blind Bluff » (de 2 à 6 joueurs). Ses règles sont plus bas.
 
-**2 contre 2 :** dans le salon, choisis le jeu « 2 contre 2 », forme les équipes avec « Changer d'équipe » et complète avec des bots s'il manque du monde. Ses règles sont plus bas.
+**En équipes :** dans le salon, choisis le jeu « En équipes », puis 2 contre 2, 2v2v2 ou 2v2v2v2 ; forme les équipes avec « Changer d'équipe » et complète avec des bots s'il manque du monde. Ses règles sont plus bas.
 
 **Comptes :** facultatifs, depuis « Se connecter ou créer un compte » en bas de l'accueil. Un pseudo et un mot de passe suffisent, sans adresse e-mail. Un code de secours, montré une seule fois à l'inscription, permet de changer un mot de passe oublié. Connecté, ton pseudo te suit sur tous tes appareils et ta page garde le bilan de tes parties : jetons gagnés ou perdus en partie libre, sit and go gagnés, places en tournoi. Elle montre aussi ton niveau, tiré de la précision de la review, et tes surnoms, gagnés en jouant. Une partie quittée en cours de route compte aussi. Tu peux supprimer ton compte depuis cette page : tout est effacé. La base est un seul fichier, `data/poker.db` (la variable `POKER_DB` en choisit un autre).
 
@@ -91,7 +91,7 @@ Commence par lire `cards.py`, puis `engine.py`.
 
 ## Le projet
 
-- Texas Hold'em No Limit, de 2 à 9 joueurs, Blind Bluff, de 2 à 6, et 2 contre 2, à 4
+- Texas Hold'em No Limit, de 2 à 9 joueurs, Blind Bluff, de 2 à 6, et le jeu en équipes : 2 contre 2, 2v2v2 ou 2v2v2v2
 - Tables privées, avec un code ou un lien d'invitation
 - Jetons fictifs uniquement, aucune mise réelle
 - Review après la partie : elle note la décision, jamais le résultat
@@ -102,7 +102,7 @@ Commence par lire `cards.py`, puis `engine.py`.
 | --- | --- | --- | --- |
 | Partie libre | 2 à 9 | Recharge gratuite de jetons, fin décidée par l'hôte, blinds fixes ou qui montent | V0, blinds qui montent en V1 |
 | Sit and go | 2 à 9 | Départ quand la table est pleine ou lancé par l'hôte, blinds qui montent (Hyper 3 min, Turbo 5 min, Normal 10 min par niveau), pas de recharge | V1 |
-| 2 contre 2 | 4 | Cartes de l'allié visibles, tapis commun, 5 meilleures cartes parmi 9 | V2 |
+| En équipes | 4, 6 ou 8 | 2 contre 2, 2v2v2 ou 2v2v2v2 : cartes de l'allié visibles, tapis commun, 3 cartes communes retournées une par une | V2, 3 cartes et 3-4 équipes en V3 |
 | Blind Bluff (nom provisoire) | 2 à 6 | Deux cartes : une que tu es seul à voir, une que tous voient sauf toi | V2 |
 | Tournois | 18, tables de 6 | Gratuits, sans lot, avec un compte. Un par jour à 21 h 30, puis 3 (13 h, 18 h et 21 h 30) une fois le premier rempli sans bots | V2 |
 
@@ -118,16 +118,17 @@ Ces règles sont des choix, faciles à changer dans `poker/blindbluff.py` :
 - Les bots jouent avec les seules cartes qu'ils ont le droit de voir.
 - La review ne note pas Blind Bluff : ses repères viennent du Hold'em.
 
-### 2 contre 2
+### En équipes : 2 contre 2, 2v2v2 et 2v2v2v2
 
 Ces règles sont des choix, faciles à changer dans `poker/duo.py` et `poker/room.py` :
 
-- Deux équipes de deux, les alliés assis face à face. Chacun reçoit 2 cartes et voit celles de son allié ; les adversaires et les spectateurs ne voient rien avant l'abattage.
-- L'équipe a un tapis commun. Sa main, ce sont les 5 meilleures cartes parmi ses 4 cartes et les 5 du tableau.
+- Deux, trois ou quatre équipes de deux (4, 6 ou 8 joueurs), les alliés assis face à face. Chacun reçoit 2 cartes et voit celles de son allié ; les adversaires et les spectateurs ne voient rien avant l'abattage.
+- Le tableau n'a que 3 cartes, retournées une par une : un tour de mise avant la première carte, puis un après chacune, soit 4 tours de mise.
+- L'équipe a un tapis commun. Sa main, ce sont les 5 meilleures cartes parmi ses 4 cartes et les 3 du tableau.
 - À chaque main, un seul allié décide pour l'équipe. Entre deux humains, la décision passe de l'un à l'autre à chaque main. Un bot ne décide que si aucun humain de son équipe n'est là, et celui qui arrive pendant une main attend la suivante.
 - L'autre allié peut conseiller : se coucher, checker, suivre ou relancer. Seule son équipe voit le conseil. Un bot allié donne son avis de lui-même.
-- Il faut 4 joueurs pour commencer. En partie libre, si quelqu'un part, son allié continue seul avec les 4 cartes, et un nouveau venu peut reprendre la place libre. En sit and go, une équipe abandonne quand ses deux joueurs sont partis. À la revanche, un bot remplace celui qui est parti.
-- La review ne note pas le 2 contre 2 : ses repères viennent du Hold'em à 2 cartes.
+- Toutes les équipes doivent être complètes pour commencer. « Changer d'équipe » passe à l'équipe suivante qui a de la place, ou prend la place d'un bot. En partie libre, si quelqu'un part, son allié continue seul avec les 4 cartes, et un nouveau venu peut reprendre la place libre. En sit and go, une équipe abandonne quand ses deux joueurs sont partis. À la revanche, un bot remplace celui qui est parti.
+- La review ne note pas le jeu en équipes : ses repères viennent du Hold'em à 2 cartes.
 
 ### Tournois
 
