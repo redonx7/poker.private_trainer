@@ -545,6 +545,10 @@ function card(value, extra = "") {
     h("div", { class: "back" }));
 }
 
+// Les animations en boucle (cadres, tapis) suivent l'horloge : la table est redessinée
+// à chaque nouvelle, elles reprennent ainsi où elles en étaient au lieu de repartir.
+const loopDelay = () => `--since:${-(Date.now() % 3_600_000) / 1000}s`;
+
 function initials(name) {
   const words = name.split(" ").filter(Boolean);
   const parts = words[0] === "Bot" && words.length > 1 ? words.slice(1) : words;
@@ -562,9 +566,10 @@ function hue(name) {
 function avatar(player, extra = null) {
   let face = player.avatar ? Avatars.draw(player.avatar) : h("span", {}, initials(player.name));
   const photo = photoShown(player);
-  if (photo) face = h("img", { class: "face", src: player.photo, alt: "", loading: "lazy", decoding: "async" });
+  // Pas de chargement différé : la table est redessinée souvent, la photo ne doit pas clignoter.
+  if (photo) face = h("img", { class: "face", src: player.photo, alt: "" });
   const frame = player.frame ? ` frame-${player.frame}` : "";
-  return h("div", { class: `avatar${player.bot ? " bot" : ""}${player.avatar || photo ? " drawn" : ""}${frame}`, style: `--hue:${hue(player.name)}`, "aria-hidden": "true" },
+  return h("div", { class: `avatar${player.bot ? " bot" : ""}${player.avatar || photo ? " drawn" : ""}${frame}`, style: `--hue:${hue(player.name)};${frame ? loopDelay() : ""}`, "aria-hidden": "true" },
     face, extra);
 }
 
@@ -1304,7 +1309,7 @@ function showGame() {
   app.replaceChildren(h("div", { class: "game" },
     topBar(),
     h("section", { class: "arena", "aria-label": "Table" },
-      h("div", { class: "rail" }, h("div", { class: "felt" }, h("span", { class: "brand" }, "Poker entre amis"))),
+      h("div", { class: "rail" }, h("div", { class: "felt", style: loopDelay() }, h("span", { class: "brand" }, "Poker entre amis"))),
       state.spectators > 0 && h("span", { class: "watchers", role: "img", "aria-label": plural(state.spectators, "spectateur") }, icon("eye", 16), state.spectators),
       h("div", { class: "center" },
         h("div", { class: "deck", "aria-hidden": "true" }),
@@ -2154,7 +2159,7 @@ function renderExercise(firstAnswer = false) {
     head,
     session.theme === "melange" && h("p", { class: "small muted theme-name" }, exercise.title),
     exercise.seats && seatStrip(exercise.seats),
-    h("div", { class: "train-felt" },
+    h("div", { class: "train-felt", style: loopDelay() },
       exercise.board.length > 0 && h("div", { class: "cards train-board" }, exercise.board.map((c) => card(c))),
       h("div", { class: "cards train-hand" }, exercise.cards.map((c) => card(c)))),
     numbers && h("p", { class: "small muted numbers" },
@@ -2491,16 +2496,37 @@ function showPlayer(player) {
 const PHOTO_SIZE = 160; // pixels de côté : assez pour l'écran, peu de données envoyées
 
 // Recadre au centre et réduit la photo sur le téléphone : seule la petite image part au serveur.
+// L'image du fichier : createImageBitmap, ou une balise <img> si le navigateur ne sait pas
+// (certains Safari avec les photos HEIC de l'iPhone).
+async function readImage(file) {
+  try {
+    return await createImageBitmap(file);
+  } catch {
+    const url = URL.createObjectURL(file);
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      return image;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+}
+
 async function shrinkPhoto(file) {
-  const bitmap = await createImageBitmap(file);
+  const bitmap = await readImage(file);
   const side = Math.min(bitmap.width, bitmap.height);
+  if (!side) throw new Error("image vide");
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = PHOTO_SIZE;
   canvas.getContext("2d").drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, PHOTO_SIZE, PHOTO_SIZE);
   bitmap.close?.();
   const encode = (type) => new Promise((resolve) => canvas.toBlob(resolve, type, 0.82));
   const webp = await encode("image/webp");
-  return webp?.type === "image/webp" ? webp : encode("image/jpeg");
+  const blob = webp?.type === "image/webp" ? webp : await encode("image/jpeg");
+  if (!blob) throw new Error("encodage impossible");
+  return blob;
 }
 
 async function uploadPhoto(file) {
@@ -2639,7 +2665,7 @@ const myFrame = () => Skins.parse(mySkins()).frame;
 
 // Un aperçu de chaque choix, dessiné avec les vraies classes de la table.
 function skinSample(key, value) {
-  if (key === "felt") return h("div", { class: `skin-felt felt-${value}` }, h("div", { class: "felt" }));
+  if (key === "felt") return h("div", { class: `skin-felt felt-${value}` }, h("div", { class: "felt", style: loopDelay() }));
   if (key === "back") return h("div", { class: `cards back-${value}` }, card(null), card(null));
   if (key === "deck") return h("div", { class: `cards deck-${value}` }, card("Ah"), card("Ks"));
   return avatar({ name: account?.name || store.get("name") || "?", avatar: myAvatar(), photo: account?.photo, frame: value });
@@ -2654,7 +2680,7 @@ async function showAppearance(onSaved) {
   const families = h("div", { class: "skin-families" });
   const draw = () => {
     Skins.apply(Skins.format(values)); // toute la page sert d'aperçu
-    preview.replaceChildren(h("div", { class: "skin-preview train-felt" },
+    preview.replaceChildren(h("div", { class: "skin-preview train-felt", style: loopDelay() },
       h("div", { class: "cards" }, card("As"), card("Kd"), card("Th"), card(null)),
       skinSample("frame", values.frame)));
     families.replaceChildren(...Skins.FAMILIES.map(([key, label, names]) => h("fieldset", { class: "avatar-row" },

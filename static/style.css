@@ -1106,13 +1106,13 @@ img.face { object-fit: cover; }
   --felt-a: #183f45; --felt-b: #132f37; --felt-c: #0b1a22; --felt-rim: rgb(140 240 200 / .35);
   --felt-extra: linear-gradient(115deg, transparent 20%, rgb(90 230 170 / .16) 35%, rgb(150 100 240 / .16) 50%, rgb(90 230 170 / .12) 65%, transparent 80%);
 }
-.felt-7 :is(.felt, .train-felt) { background-size: 300% 100%, auto; animation: aurora 14s ease-in-out infinite alternate; }
+.felt-7 :is(.felt, .train-felt) { background-size: 300% 100%, auto; animation: aurora 14s var(--since, 0s) ease-in-out infinite alternate; }
 @keyframes aurora { from { background-position: 0% 0, center; } to { background-position: 100% 0, center; } }
 .felt-8 {
   --felt-a: #4c2114; --felt-b: #33160c; --felt-c: #1c0a05; --felt-rim: rgb(255 140 70 / .4);
   --felt-extra: radial-gradient(ellipse 90% 45% at 50% 105%, rgb(255 110 40 / .28), transparent 70%);
 }
-.felt-8 :is(.felt, .train-felt) { animation: embers 5s ease-in-out infinite alternate; }
+.felt-8 :is(.felt, .train-felt) { animation: embers 5s var(--since, 0s) ease-in-out infinite alternate; }
 @keyframes embers { from { filter: brightness(.95); } to { filter: brightness(1.08) saturate(1.1); } }
 
 /* Dos des cartes */
@@ -1157,11 +1157,11 @@ img.face { object-fit: cover; }
   mask: radial-gradient(farthest-side, transparent calc(100% - 4px), #000 calc(100% - 3.5px));
   pointer-events: none;
 }
-.avatar.frame-3::before { background: conic-gradient(#e0a84a, #fff3c4, #c0862a, #ffe08a, #a86a1a, #e0a84a); animation: spin 6s linear infinite; }
+.avatar.frame-3::before { background: conic-gradient(#e0a84a, #fff3c4, #c0862a, #ffe08a, #a86a1a, #e0a84a); animation: spin 6s var(--since, 0s) linear infinite; }
 .avatar.frame-3 { box-shadow: 0 0 16px rgb(255 220 140 / .45); }
-.avatar.frame-4::before { background: repeating-conic-gradient(#9fe3ff 0 12deg, #2f7fd6 12deg 20deg, transparent 20deg 30deg); animation: spin 3s linear infinite, flicker 1.6s steps(2) infinite; }
+.avatar.frame-4::before { background: repeating-conic-gradient(#9fe3ff 0 12deg, #2f7fd6 12deg 20deg, transparent 20deg 30deg); animation: spin 3s var(--since, 0s) linear infinite, flicker 1.6s var(--since, 0s) steps(2) infinite; }
 .avatar.frame-4 { box-shadow: 0 0 12px rgb(120 200 255 / .5); }
-.avatar.frame-5::before { background: conic-gradient(#3a2f5a, #8b9bb4, #2a2440, #c7d2e4, #3a2f5a); animation: spin 9s linear infinite reverse; }
+.avatar.frame-5::before { background: conic-gradient(#3a2f5a, #8b9bb4, #2a2440, #c7d2e4, #3a2f5a); animation: spin 9s var(--since, 0s) linear infinite reverse; }
 .avatar.frame-6::before { background: repeating-conic-gradient(#6aa84f 0 9deg, #3f7a35 9deg 15deg, #e0a84a 15deg 18deg); }
 @keyframes spin { to { transform: rotate(1turn); } }
 @keyframes flicker { 50% { opacity: .65; } }
