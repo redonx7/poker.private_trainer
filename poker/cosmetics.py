@@ -26,6 +26,25 @@ LOCKED_TRAITS = {
 }
 
 
+# Les photos de profil : le téléphone les réduit à 160 pixels avant l'envoi.
+PHOTO_MAX = 64 * 1024  # octets
+PHOTO_TYPES = {"jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
+
+
+def photo_kind(data: bytes) -> str | None:
+    """Le type d'une image d'après ses premiers octets, jamais d'après ce que dit l'envoi.
+
+    Seuls JPEG, PNG et WebP passent : pas de SVG, qui peut contenir du code.
+    """
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpeg"
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
 def unlocked(rule: dict | None, level: int = 0, titles=()) -> bool:
     """Un niveau atteint ou un surnom gagné ouvre la récompense ; sans règle, elle est libre."""
     if rule is None:

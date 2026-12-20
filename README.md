@@ -59,7 +59,7 @@ python -m pytest
 | `poker/preflop.py` | Classement des 169 mains de départ, fourchettes, calcul des chances |
 | `poker/odds.py` | Chances de gagner de chaque main pendant un tapis, carte après carte |
 | `poker/personas.py` | Adversaires de l'entraîneur : personnages, styles de jeu, répliques |
-| `poker/cosmetics.py` | Avatars dessinés : bornes des traits et éléments à gagner |
+| `poker/cosmetics.py` | Avatars dessinés et photos : bornes des traits, éléments à gagner, formats d'image acceptés |
 | `poker/review.py` | Review : rejoue chaque main et note les cas clairs. Tous les seuils sont en haut du fichier |
 | `poker/trainer.py` | Entraîneur : situations tirées au hasard, notées par la review |
 | `poker/bots.py` | Stratégie et styles des bots ajoutés depuis l'interface |
@@ -70,7 +70,7 @@ python -m pytest
 | `poker/limits.py` | Compteurs des freins contre les abus |
 | `poker/server.py` | Serveur web, messages, comptes, freins contre les abus, en-têtes de sécurité |
 | `static/` | Interface (HTML, CSS, JavaScript) |
-| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff, du 2 contre 2, des comptes, des sauvegardes, des tournois, des niveaux et des surnoms, des chances pendant un tapis, des avatars, des adversaires de l'entraîneur |
+| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff, du 2 contre 2, des comptes, des sauvegardes, des tournois, des niveaux et des surnoms, des chances pendant un tapis, des avatars et des photos, des adversaires de l'entraîneur |
 | `bots.py` | Bots externes, pour tester le réseau |
 | `Dockerfile`, `docker-compose.yml`, `deploy/` | Mise en ligne, voir [DEPLOIEMENT.md](DEPLOIEMENT.md) |
 
@@ -197,6 +197,14 @@ Comme les bots à personnalité des sites d'échecs, mais sans le nom d'un vrai 
 - Sans compte, l'avatar reste sur l'appareil et part avec le pseudo en rejoignant une table. Avec un compte, il suit le compte.
 - Quatre éléments se gagnent en jouant : les cheveux bleus (niveau régulier), le haut-de-forme (niveau solide), le monocle (niveau expert) et la couronne (surnom la Couronne). Le serveur vérifie qu'ils ont été gagnés.
 
+### Photos de profil
+
+- Avec un compte, on peut mettre une photo à la place de l'avatar, depuis la page du compte.
+- Le téléphone la recadre en carré et la réduit à 160 pixels avant de l'envoyer : quelques kilo-octets suffisent.
+- Le serveur refuse tout ce qui n'est pas un vrai JPEG, PNG ou WebP (il lit les premiers octets, pas le nom du fichier), et tout fichier de plus de 64 Ko. Les photos sont servies avec une politique de sécurité qui interdit tout script.
+- Chaque nouvelle photo a une nouvelle adresse : l'ancienne ne s'affiche plus nulle part. Retirer la photo ou supprimer le compte l'efface de la base.
+- Le menu permet de ne plus voir les photos des autres joueurs : leur avatar dessiné s'affiche à la place. On peut aussi masquer la photo d'une seule personne depuis sa fiche.
+
 ## Roadmap
 
 Durées estimées pour une personne seule, à temps partiel.
@@ -290,7 +298,7 @@ Sans abonnement, sans stores et sans vocal : sur téléphone, le micro ne marche
 - [x] Chances pendant un tapis : le pourcentage de chaque main, carte après carte
 - [x] Adversaires à personnalité dans l'entraîneur : 8 personnages inventés, chacun avec un style de jeu réel
 - [x] Avatars dessinés, avec des éléments gagnés en jouant
-- [ ] Photos de profil
+- [x] Photos de profil, masquables
 - [ ] Skins : tapis, dos de cartes, jeux de cartes et jetons, certains libres, les plus beaux gagnés en jouant
 - [ ] Emotes spéciales et animations évolutives
 

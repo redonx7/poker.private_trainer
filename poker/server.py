@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -45,6 +45,7 @@ MAX_BODY = 8192  # octets : les demandes envoyées au serveur sont toutes petite
 HASHING = ThreadPoolExecutor(max_workers=2, thread_name_prefix="hachage")
 REGISTRATIONS = Window(60, 10 * 60)  # inscriptions et désinscriptions aux tournois
 TOURNAMENT_TICK = 5  # secondes entre deux passages du calendrier des tournois
+PHOTOS = Window(20, 60 * 60)  # photos envoyées par compte et par heure
 # Un défi de l'entraîneur : un sit and go en tête-à-tête, 1 500 jetons, blinds Turbo.
 CHALLENGE_SETTINGS = {"mode": "sng", "stack": 1500, "level_time": 5}
 
@@ -170,7 +171,8 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 @app.middleware("http")
 async def security_headers(request: Request, call_next):
     length = request.headers.get("content-length", "0")
-    if not length.isdigit() or int(length) > MAX_BODY:
+    limit = cosmetics.PHOTO_MAX if request.url.path == "/api/account/photo" else MAX_BODY
+    if not length.isdigit() or int(length) > limit:
         return JSONResponse({"detail": "Demande trop grosse."}, status_code=413, headers=SECURITY_HEADERS)
     response = await call_next(request)
     for key, value in SECURITY_HEADERS.items():
@@ -410,6 +412,53 @@ async def choose_avatar(data: Avatar, request: Request):
     return {"avatar": code}
 
 
+@app.post("/api/account/photo")
+async def upload_photo(request: Request):
+    """La photo de profil, envoyée telle quelle (déjà réduite par le téléphone)."""
+    account = await signed_in(request)
+    if PHOTOS.full(account["id"]):
+        raise HTTPException(429, "Beaucoup de photos envoyées. Réessaie plus tard.")
+    PHOTOS.add(account["id"])
+    # Lu par morceaux, avec une limite : un envoi sans taille annoncée ne remplit pas la mémoire.
+    data = b""
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > cosmetics.PHOTO_MAX:
+            raise HTTPException(413, "Photo trop lourde.")
+    try:
+        url = await asyncio.to_thread(store().set_photo, account["id"], data)
+    except AccountError as error:
+        raise HTTPException(400, str(error)) from None
+    for room, member in account_members(account["id"]):
+        member.photo = url
+        background(asyncio.create_task(room.update()))
+    return {"photo": url}
+
+
+@app.post("/api/account/photo/remove")
+async def remove_photo(request: Request):
+    account = await signed_in(request)
+    await asyncio.to_thread(store().remove_photo, account["id"])
+    for room, member in account_members(account["id"]):
+        member.photo = None
+        background(asyncio.create_task(room.update()))
+    return {"photo": None}
+
+
+@app.get("/photos/{key}")
+async def photo(key: str):
+    """Une photo de profil. Son adresse change à chaque nouvelle photo : elle peut rester en cache."""
+    found = await asyncio.to_thread(store().photo, key)
+    if found is None:
+        raise HTTPException(404, "Pas de photo ici.")
+    kind, data = found
+    return Response(data, media_type=cosmetics.PHOTO_TYPES[kind], headers={
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Content-Disposition": "inline",
+    })
+
+
 @app.get("/api/rewards")
 async def rewards(request: Request):
     """Ce qui se gagne en jouant, et ce que le compte connecté a déjà gagné."""
@@ -546,6 +595,7 @@ async def serve(ws: WebSocket, ip: str):
                 member.title = levels.title_name(account["title"])
                 member.level = levels.level_name(account["level"])
                 member.avatar = account["avatar"]
+                member.photo = account["photo"]
             elif member.account is None and not member.bot and "avatar" in hello:
                 member.avatar = cosmetics.guest_avatar(hello["avatar"])
         except (PokerError, asyncio.TimeoutError) as error:

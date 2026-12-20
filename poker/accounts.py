@@ -91,6 +91,13 @@ CREATE TABLE IF NOT EXISTS entries (
     PRIMARY KEY (tournament, account)
 );
 CREATE INDEX IF NOT EXISTS entries_by_account ON entries (account);
+CREATE TABLE IF NOT EXISTS photos (
+    account INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+    key TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    data BLOB NOT NULL,
+    updated TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS titles (
     account INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     title TEXT NOT NULL,
@@ -104,6 +111,10 @@ ADDED_COLUMNS = {
     "games": {"important": "INTEGER", "well_played": "INTEGER", "opponent": "TEXT"},
 }
 TOURNAMENT_FIELDS = {"state", "entrants", "humans", "finished", "winner"}
+
+
+def photo_url(key: str) -> str:
+    return f"/photos/{key}"
 
 
 class AccountError(Exception):
@@ -372,6 +383,36 @@ class Accounts:
             self.db.execute("UPDATE accounts SET avatar = ? WHERE id = ?", (code, account_id))
         return code
 
+    def set_photo(self, account_id: int, data: bytes) -> str:
+        """La photo du compte, déjà réduite par le téléphone. Rend son adresse, qui change à chaque photo."""
+        kind = cosmetics.photo_kind(data)
+        if kind is None:
+            raise AccountError("Cette image n'est pas une photo JPEG, PNG ou WebP.")
+        if len(data) > cosmetics.PHOTO_MAX:
+            raise AccountError("Photo trop lourde.")
+        key = secrets.token_urlsafe(18)
+        with self.lock:
+            if self._account(account_id) is None:
+                raise AccountError("Ce compte n'existe plus.")
+            self.db.execute(
+                "INSERT INTO photos (account, key, kind, data, updated) VALUES (?, ?, ?, ?, ?)"
+                " ON CONFLICT(account) DO UPDATE SET key = excluded.key, kind = excluded.kind,"
+                " data = excluded.data, updated = excluded.updated",
+                (account_id, key, kind, data, now().isoformat()))
+        return photo_url(key)
+
+    def remove_photo(self, account_id: int):
+        with self.lock:
+            self.db.execute("DELETE FROM photos WHERE account = ?", (account_id,))
+
+    def photo(self, key) -> tuple[str, bytes] | None:
+        """(type, octets) de la photo à cette adresse, ou None."""
+        if not isinstance(key, str) or len(key) > 40:
+            return None
+        with self.lock:
+            row = self.db.execute("SELECT kind, data FROM photos WHERE key = ?", (key,)).fetchone()
+        return (row["kind"], bytes(row["data"])) if row else None
+
     def rewards(self, account_id: int) -> tuple[int, set]:
         """Le niveau et les surnoms gagnés : ce qui ouvre les récompenses."""
         with self.lock:
@@ -535,9 +576,15 @@ class Accounts:
             return self.db.execute("SELECT id, password, recovery FROM accounts WHERE name_key = ?", (key,)).fetchone()
 
     def _account(self, account_id) -> dict | None:
-        row = self.db.execute("SELECT id, name, created, title, level, avatar FROM accounts WHERE id = ?",
-                              (account_id,)).fetchone()
-        return dict(row) if row else None
+        row = self.db.execute(
+            "SELECT a.id, a.name, a.created, a.title, a.level, a.avatar, p.key AS photo"
+            " FROM accounts a LEFT JOIN photos p ON p.account = a.id WHERE a.id = ?",
+            (account_id,)).fetchone()
+        if row is None:
+            return None
+        account = dict(row)
+        account["photo"] = photo_url(account["photo"]) if account["photo"] else None
+        return account
 
     def _open_session(self, account_id: int) -> str:
         token = secrets.token_urlsafe(32)

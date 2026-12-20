@@ -128,7 +128,25 @@ const prefs = {
   get fourColors() { return store.get("colors") === "4"; },
   get pauseAfter() { const value = store.get("pause"); return value === null ? 120 : Number(value) || 0; },
   get emotes() { return store.get("emotes") !== "off"; },
+  get photos() { return store.get("photos") !== "off"; },
 };
+
+// Les photos masquées une par une, par le nom du joueur.
+const hiddenPhotos = () => new Set(JSON.parse(store.get("hidden-photos") || "[]"));
+
+function togglePhoto(name) {
+  const hidden = hiddenPhotos();
+  if (hidden.has(name)) hidden.delete(name);
+  else hidden.add(name);
+  store.set("hidden-photos", JSON.stringify([...hidden]));
+}
+
+// Sa propre photo se voit toujours ; celles des autres, selon les réglages.
+function photoShown(player) {
+  if (!player.photo) return false;
+  if (account && player.name === account.name) return true;
+  return prefs.photos && !hiddenPhotos().has(player.name);
+}
 
 function applyPrefs() {
   document.body.classList.toggle("four-colors", prefs.fourColors);
@@ -527,8 +545,10 @@ function hue(name) {
 
 // L'avatar d'un joueur : son visage dessiné s'il en a composé un, sinon ses initiales.
 function avatar(player, extra = null) {
-  const face = player.avatar ? Avatars.draw(player.avatar) : h("span", {}, initials(player.name));
-  return h("div", { class: `avatar${player.bot ? " bot" : ""}${player.avatar ? " drawn" : ""}`, style: `--hue:${hue(player.name)}`, "aria-hidden": "true" },
+  let face = player.avatar ? Avatars.draw(player.avatar) : h("span", {}, initials(player.name));
+  const photo = photoShown(player);
+  if (photo) face = h("img", { class: "face", src: player.photo, alt: "", loading: "lazy", decoding: "async" });
+  return h("div", { class: `avatar${player.bot ? " bot" : ""}${player.avatar || photo ? " drawn" : ""}`, style: `--hue:${hue(player.name)}`, "aria-hidden": "true" },
     face, extra);
 }
 
@@ -1523,6 +1543,7 @@ function showMenu() {
       toggle("Vibrations", prefs.vibrate, remember("vibrate", "on", "off")),
       toggle("Jeu 4 couleurs", prefs.fourColors, remember("colors", "4", "2")),
       toggle("Réactions des autres joueurs", prefs.emotes, remember("emotes", "on", "off")),
+      toggle("Photos des autres joueurs", prefs.photos, remember("photos", "on", "off")),
       toggle("Montants en grosses blinds", inBlinds, (checked) => {
         inBlinds = checked;
         store.set("unit", checked ? "bb" : "chips");
@@ -2248,11 +2269,12 @@ function showProfile({ account: me, stats, games, level, titles }) {
     trainHead("Ton compte", leaveAccount, "Retour à l'accueil"),
     h("div", { class: "who" },
       h("button", { class: "avatar-edit", "aria-label": "Changer d'avatar", onclick: () => showAvatarEditor(showAccount) },
-        avatar({ name: me.name, avatar: me.avatar })),
+        avatar({ name: me.name, avatar: me.avatar, photo: me.photo })),
       h("span", {}, h("strong", {}, me.name),
         h("span", { class: "badge-line" }, [worn?.name, `niveau ${level.ladder[level.index].name}`].filter(Boolean).join(" · ")),
         h("span", { class: "small muted" }, `Compte créé le ${formatDay(me.created)}`))),
     h("dl", { class: "facts" }, facts.map(([title, text]) => h("div", {}, h("dt", {}, title), h("dd", {}, text)))),
+    photoSection(me),
     levelSection(level),
     titlesSection(titles, me.title),
     h("section", { class: "stack" },
@@ -2346,9 +2368,73 @@ function showPlayer(player) {
       h("span", { class: "who" }, avatar(player), h("h2", {}, player.name)),
       h("button", { class: "icon", "aria-label": "Fermer", onclick: () => dialog.close() }, icon("close"))),
     player.title && h("p", { class: "badge-line" }, player.title),
-    h("p", { class: "muted" }, about)));
+    h("p", { class: "muted" }, about),
+    player.photo && player.pid !== state?.me && h("button", { class: "plain small", onclick: () => {
+      togglePhoto(player.name);
+      dialog.close();
+      render();
+    } }, hiddenPhotos().has(player.name) ? "Montrer sa photo" : "Masquer sa photo")));
   document.body.append(dialog);
   dialog.showModal();
+}
+
+// ---------- Photo de profil ----------
+
+const PHOTO_SIZE = 160; // pixels de côté : assez pour l'écran, peu de données envoyées
+
+// Recadre au centre et réduit la photo sur le téléphone : seule la petite image part au serveur.
+async function shrinkPhoto(file) {
+  const bitmap = await createImageBitmap(file);
+  const side = Math.min(bitmap.width, bitmap.height);
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = PHOTO_SIZE;
+  canvas.getContext("2d").drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, PHOTO_SIZE, PHOTO_SIZE);
+  bitmap.close?.();
+  const encode = (type) => new Promise((resolve) => canvas.toBlob(resolve, type, 0.82));
+  const webp = await encode("image/webp");
+  return webp?.type === "image/webp" ? webp : encode("image/jpeg");
+}
+
+async function uploadPhoto(file) {
+  let blob;
+  try {
+    blob = await shrinkPhoto(file);
+  } catch {
+    return toast("Cette image ne peut pas être lue");
+  }
+  const response = await fetch("/api/account/photo", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${store.get("session")}`, "Content-Type": blob.type },
+    body: blob,
+  }).catch(() => null);
+  const data = await response?.json().catch(() => ({}));
+  if (!response?.ok) return toast(data?.detail || "Le serveur ne répond pas");
+  account.photo = data.photo;
+  toast("Photo enregistrée");
+  showAccount();
+}
+
+function photoSection(me) {
+  const input = h("input", { type: "file", accept: "image/jpeg,image/png,image/webp", hidden: true,
+    onchange: () => input.files[0] && uploadPhoto(input.files[0]) });
+  const remove = async () => {
+    try {
+      await api("/api/account/photo/remove", { method: "POST" });
+      account.photo = null;
+      showAccount();
+    } catch (error) {
+      toast(error.message);
+    }
+  };
+  return h("section", { class: "stack" },
+    h("h2", {}, "Photo de profil"),
+    h("p", { class: "muted" }, me.photo
+      ? "Ta photo remplace ton avatar aux tables. Chacun peut choisir de ne pas voir les photos des autres."
+      : "Une photo à la place de ton avatar, réduite sur ton téléphone avant l'envoi. Les autres joueurs la voient aux tables."),
+    input,
+    h("div", { class: "row" },
+      h("button", { onclick: () => input.click() }, me.photo ? "Changer de photo" : "Choisir une photo"),
+      me.photo && h("button", { class: "plain danger", onclick: remove }, "Retirer la photo")));
 }
 
 // ---------- Avatar ----------

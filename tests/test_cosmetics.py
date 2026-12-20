@@ -107,3 +107,47 @@ def test_avatars_are_seen_at_the_table(client):
             if seen["Ana"] == "5-0-0-2-3-1-3-1-7":
                 break
         assert seen["Ana"] == "5-0-0-2-3-1-3-1-7"
+
+
+# ---------- Photos de profil ----------
+
+WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"\x00" * 40
+SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+
+
+def test_only_real_small_images_are_kept(store):
+    account, token, _ = store.signup("Ana", "secret-123", True)
+    ana = account["id"]
+    with pytest.raises(AccountError):
+        store.set_photo(ana, SVG)
+    with pytest.raises(AccountError):
+        store.set_photo(ana, b"\xff\xd8\xff" + b"\x00" * cosmetics.PHOTO_MAX)
+    url = store.set_photo(ana, WEBP)
+    assert store.session(token)["photo"] == url
+    assert store.photo(url.rsplit("/", 1)[1]) == ("webp", WEBP)
+    second = store.set_photo(ana, b"\x89PNG\r\n\x1a\n" + b"\x00" * 20)
+    assert second != url and store.photo(url.rsplit("/", 1)[1]) is None  # nouvelle adresse à chaque photo
+    store.delete(ana, "secret-123")
+    assert store.photo(second.rsplit("/", 1)[1]) is None  # partie avec le compte
+
+
+def test_photos_are_served_safely_and_seen_at_the_table(client):
+    data = client.post("/api/account/signup", json={"name": "Ana", "password": "secret-123", "adult": True}).json()
+    headers = {"Authorization": f"Bearer {data['token']}"}
+    assert client.post("/api/account/photo", content=WEBP).status_code == 401
+    assert client.post("/api/account/photo", content=SVG, headers=headers).status_code == 400
+    big = b"\xff\xd8\xff" + b"\x00" * (cosmetics.PHOTO_MAX + 10)
+    assert client.post("/api/account/photo", content=big, headers=headers).status_code == 413
+    url = client.post("/api/account/photo", content=WEBP, headers={**headers, "Content-Type": "text/html"}).json()["photo"]
+    served = client.get(url)
+    assert served.content == WEBP and served.headers["content-type"] == "image/webp"  # le type vient des octets
+    assert served.headers["x-content-type-options"] == "nosniff" and "sandbox" in served.headers["content-security-policy"]
+    assert client.get("/photos/inconnue").status_code == 404
+    code = client.post("/api/rooms", json={}).json()["code"]
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"code": code, "session": data["token"]})
+        ws.receive_json()
+        assert ws.receive_json()["table"]["players"][0]["photo"] == url
+        client.post("/api/account/photo/remove", headers=headers)
+        assert "photo" not in ws.receive_json()["table"]["players"][0]
+    assert client.get(url).status_code == 404
