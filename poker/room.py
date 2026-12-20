@@ -645,7 +645,7 @@ class Room:
         await self.send(member, {"type": "review_details", "details": mine["details"], "hands": mine["hands"]})
 
     async def _emote(self, member: Member, emote):
-        special = emote in cosmetics.SPECIAL_EMOTES
+        special = isinstance(emote, str) and emote in cosmetics.SPECIAL_EMOTES
         if not special and emote not in EMOTES:
             raise PokerError("Cette réaction n'existe pas.")
         if special and emote not in cosmetics.special_emotes(*member.rewards):

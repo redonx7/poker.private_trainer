@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -168,6 +169,16 @@ async def lifespan(_app):
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request: Request, error: RequestValidationError):
+    """Une demande mal formée : un refus simple, sans renvoyer ce qui a été reçu.
+
+    Le gestionnaire de FastAPI recopie la demande dans sa réponse et tombe en panne
+    sur des octets qui ne sont pas du texte.
+    """
+    return JSONResponse({"detail": "Demande invalide."}, status_code=422)
 
 
 @app.middleware("http")
