@@ -25,6 +25,8 @@ Ouvre `http://localhost:8000`, crée une table et partage le lien. Les télépho
 
 **Blind Bluff :** dans le salon, choisis le jeu « Blind Bluff » (de 2 à 6 joueurs). Ses règles sont plus bas.
 
+**Poker indien :** dans le salon, choisis le jeu « Poker indien » (de 2 à 8 joueurs). Ses règles sont plus bas.
+
 **En équipes :** dans le salon, choisis le jeu « En équipes », puis 2 contre 2, 2v2v2 ou 2v2v2v2 ; forme les équipes avec « Changer d'équipe » et complète avec des bots s'il manque du monde. Ses règles sont plus bas.
 
 **Comptes :** facultatifs, depuis « Se connecter ou créer un compte » en bas de l'accueil. Un pseudo et un mot de passe suffisent, sans adresse e-mail. Un code de secours, montré une seule fois à l'inscription, permet de changer un mot de passe oublié. Connecté, ton pseudo te suit sur tous tes appareils et ta page garde le bilan de tes parties : jetons gagnés ou perdus en partie libre, sit and go gagnés, places en tournoi. Elle montre aussi ton niveau, tiré de la précision de la review, et tes surnoms, gagnés en jouant. Une partie quittée en cours de route compte aussi. Tu peux supprimer ton compte depuis cette page : tout est effacé. La base est un seul fichier, `data/poker.db` (la variable `POKER_DB` en choisit un autre).
@@ -53,6 +55,7 @@ python -m pytest
 | `poker/cards.py` | Cartes, paquet, comparaison des mains |
 | `poker/engine.py` | Règles du Hold'em : mises, tapis, pots secondaires, ante. Les autres jeux en héritent |
 | `poker/blindbluff.py` | Blind Bluff : qui voit quelle carte, valeur des mains à deux cartes |
+| `poker/indian.py` | Poker indien : une carte sur le front, vue de tous sauf de soi |
 | `poker/duo.py` | 2 contre 2 : chaque équipe est un joueur à 4 cartes pour le moteur |
 | `poker/structure.py` | Blinds qui montent : niveaux et vitesses |
 | `poker/room.py` | Table privée : joueurs, spectateurs, minuteur, sit and go, revanche, équipes et conseils du 2 contre 2 |
@@ -70,7 +73,7 @@ python -m pytest
 | `poker/limits.py` | Compteurs des freins contre les abus |
 | `poker/server.py` | Serveur web, messages, comptes, freins contre les abus, en-têtes de sécurité |
 | `static/` | Interface (HTML, CSS, JavaScript) |
-| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff, du 2 contre 2, des comptes, des sauvegardes, des tournois, des niveaux et des surnoms, des chances pendant un tapis, des avatars, des skins et des photos, des adversaires de l'entraîneur, des noms globaux de l'interface, des messages absurdes ou malveillants |
+| `tests/` | Tests du moteur, du serveur, de la review, de l'entraîneur, des bots, de Blind Bluff, du poker indien, du jeu en équipes, des comptes, des sauvegardes, des tournois, des niveaux et des surnoms, des chances pendant un tapis, des avatars, des skins et des photos, des adversaires de l'entraîneur, des noms globaux de l'interface, des messages absurdes ou malveillants |
 | `bots.py` | Bots externes, pour tester le réseau |
 | `Dockerfile`, `docker-compose.yml`, `deploy/` | Mise en ligne, voir [DEPLOIEMENT.md](DEPLOIEMENT.md) |
 
@@ -91,7 +94,7 @@ Commence par lire `cards.py`, puis `engine.py`.
 
 ## Le projet
 
-- Texas Hold'em No Limit, de 2 à 9 joueurs, Blind Bluff, de 2 à 6, et le jeu en équipes : 2 contre 2, 2v2v2 ou 2v2v2v2
+- Texas Hold'em No Limit, de 2 à 9 joueurs, Blind Bluff, de 2 à 6, le poker indien, de 2 à 8, et le jeu en équipes : 2 contre 2, 2v2v2 ou 2v2v2v2
 - Tables privées, avec un code ou un lien d'invitation
 - Jetons fictifs uniquement, aucune mise réelle
 - Review après la partie : elle note la décision, jamais le résultat
@@ -104,6 +107,7 @@ Commence par lire `cards.py`, puis `engine.py`.
 | Sit and go | 2 à 9 | Départ quand la table est pleine ou lancé par l'hôte, blinds qui montent (Hyper 3 min, Turbo 5 min, Normal 10 min par niveau), pas de recharge | V1 |
 | En équipes | 4, 6 ou 8 | 2 contre 2, 2v2v2 ou 2v2v2v2 : cartes de l'allié visibles, tapis commun, 3 cartes communes retournées une par une | V2, 3 cartes et 3-4 équipes en V3 |
 | Blind Bluff (nom provisoire) | 2 à 6 | Deux cartes : une que tu es seul à voir, une que tous voient sauf toi | V2 |
+| Poker indien | 2 à 8 | Une carte sur le front : tu vois celle des autres, jamais la tienne ; la plus haute gagne | V3 |
 | Tournois | 18, tables de 6 | Gratuits, sans lot, avec un compte. Un par jour à 21 h 30, puis 3 (13 h, 18 h et 21 h 30) une fois le premier rempli sans bots | V2 |
 
 ### Blind Bluff
@@ -117,6 +121,17 @@ Ces règles sont des choix, faciles à changer dans `poker/blindbluff.py` :
 - À la fin de la main, chacun découvre sa carte front. Les cartes gardées par les joueurs couchés restent cachées.
 - Les bots jouent avec les seules cartes qu'ils ont le droit de voir.
 - La review ne note pas Blind Bluff : ses repères viennent du Hold'em.
+
+### Poker indien
+
+Ces règles sont des choix, faciles à changer dans `poker/indian.py` :
+
+- Chaque joueur reçoit une seule carte, « sur le front » : tous les joueurs de la main la voient, sauf lui.
+- Pas de cartes communes : un seul tour de mise, puis l'abattage. La plus haute carte gagne, l'As en tête ; les couleurs ne comptent pas et deux cartes de même valeur partagent le pot.
+- Les spectateurs et les joueurs hors du coup ne voient aucune carte avant la fin : sinon, un joueur pourrait regarder sa propre carte depuis un autre appareil.
+- À la fin de la main, chacun découvre sa carte, même couché.
+- Les bots ne connaissent jamais leur propre carte : ils jugent d'après la plus haute carte qu'ils voient en face.
+- La review ne note pas le poker indien.
 
 ### En équipes : 2 contre 2, 2v2v2 et 2v2v2v2
 
@@ -358,6 +373,7 @@ Sans abonnement, sans stores et sans vocal : sur téléphone, le micro ne marche
 | Texas Hold'em | Les siennes et les cartes communes |
 | 2 contre 2 | Les siennes, celles de son allié et les cartes communes |
 | Blind Bluff | Sa carte privée et les cartes « front » des autres, jamais la sienne |
+| Poker indien | La carte de chacun des autres, jamais la sienne avant la fin de la main |
 | Spectateur | Les cartes communes, s'il y en a |
 
 3. **Le moteur ne dépend pas du réseau.** Il se teste seul, sans serveur ni interface.

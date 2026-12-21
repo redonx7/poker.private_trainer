@@ -10,8 +10,9 @@ from datetime import datetime
 
 from . import bots, cosmetics, levels, odds, personas, review
 from .blindbluff import BlindBluffTable
-from .duo import TEAM_COUNTS, TEAM_LABELS, TEAMS, DuoTable, team_name
+from .duo import TEAM_COUNTS, TEAM_LABELS, TEAMS, DuoTable, game_label, team_name
 from .engine import PokerError, Table
+from .indian import IndianTable
 from .structure import LEVELS, BlindClock
 
 # Sans 0/O, 1/I/L pour que le code soit facile à lire et à dicter.
@@ -44,11 +45,11 @@ ADVICE_GAP = 2  # secondes entre deux conseils d'un même allié
 BIG_POT = 15  # grosses blinds gagnées ou perdues dans une main
 LINE_CHANCE = 0.6
 
-GAMES = {"holdem": Table, "blind_bluff": BlindBluffTable, "duo": DuoTable}
+GAMES = {"holdem": Table, "blind_bluff": BlindBluffTable, "duo": DuoTable, "indian": IndianTable}
 
 # Les réglages que l'hôte peut choisir. La première valeur est celle par défaut.
 SETTINGS = {
-    "game": tuple(GAMES),  # Texas Hold'em, Blind Bluff ou 2 contre 2
+    "game": tuple(GAMES),  # Texas Hold'em, Blind Bluff, jeu en équipes ou poker indien
     "mode": ("free", "sng"),  # partie libre ou sit and go
     "stack": (1000, 1500, 2000, 5000),  # jetons de départ
     "turn_time": (30, 20, 60),  # secondes par tour
@@ -711,7 +712,7 @@ class Room:
 
     def _start_playing(self):
         if self.duo and len(self.members) < self.max_players:
-            raise PokerError("Il faut 4 joueurs pour le 2 contre 2 : ajoute des bots.")
+            raise PokerError(f"Il faut {self.max_players} joueurs pour le {game_label(self.settings['teams'])} : ajoute des bots.")
         if self._present_with_chips() < 2:
             raise PokerError("Il faut au moins 2 joueurs connectés.")
         self.state = "playing"
@@ -859,7 +860,7 @@ class Room:
         delay = 0.6
         if result["showdown"]:
             runout_from = result.get("runout_from")
-            delay = 1.4 + (1.1 + (5 - runout_from) * RUNOUT_TIME_PER_CARD if runout_from is not None else 0)
+            delay = 1.4 + (1.1 + (table.board_size() - runout_from) * RUNOUT_TIME_PER_CARD if runout_from is not None else 0)
         for pid, member in self.members.items():
             persona = personas.BY_KEY.get(member.persona) if member.bot else None
             if persona is None or pid not in record["players"] or pid not in table.players:
@@ -1017,7 +1018,7 @@ class Room:
         runout_from = result and result.get("runout_from")
         if runout_from is not None:
             # Après un tapis, le tableau sort lentement : on attend la fin.
-            delay += 1.1 + (5 - runout_from) * RUNOUT_TIME_PER_CARD
+            delay += 1.1 + (self.table.board_size() - runout_from) * RUNOUT_TIME_PER_CARD
         return delay
 
     def _schedule(self):

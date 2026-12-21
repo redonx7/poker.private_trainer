@@ -282,11 +282,43 @@ def _blind_bluff(table, pid, legal, style, rng):
             return _raise_to(table, legal, pot * rng.choice((0.5, 0.75, 1)))
         return "check", 0
     needed = to_call / (pot + to_call)
-    if can_raise and equity > max(0.6, fair * 2.2) and rng.random() < style["aggression"]:
+    # Plafonné : à deux, 2,2 fois la part équitable dépasserait 100 % et le bot ne relancerait jamais.
+    if can_raise and equity > min(0.9, max(0.6, fair * 2.2)) and rng.random() < style["aggression"]:
         return _raise_to(table, legal, 3 * table.current_bet)
     if equity >= needed + 0.03 + style["call"]:
         return "call", 0
     if can_raise and len(opponents) == 1 and rng.random() < style["bluff"] * 0.4:
+        return _raise_to(table, legal, 3 * table.current_bet)
+    return "fold", 0
+
+
+def _indian(table, pid, legal, style, rng):
+    """Poker indien : il voit la carte de chacun des autres, jamais la sienne."""
+    seen = table.visible_cards(pid)
+    opponents = [p.pid for p in table._live() if p.pid != pid]
+    fronts = [CARDS[seen[other][0]].rank for other in opponents if seen.get(other) and seen[other][0]]
+    shown = {cards[0] for other, cards in seen.items() if other != pid and cards and cards[0]}
+    unseen = [CARDS[code].rank for code in DECK if code not in shown]
+    top = max(fronts, default=0)
+    # Sa carte est une des cartes inconnues : la part de celles qui battent la plus haute en face.
+    won = sum(1.0 if rank > top else 0.5 if rank == top else 0.0 for rank in unseen)
+    equity = won / len(unseen)
+    fair = 1 / (len(opponents) + 1)
+    can_raise = "raise" in legal
+    to_call = legal["call"]
+    pot = table.pot
+    if to_call == 0:
+        if can_raise and (equity > max(0.55, fair * 1.6) and rng.random() < 0.5 + style["aggression"] / 2
+                          or rng.random() < style["bluff"]):
+            return _raise_to(table, legal, pot * rng.choice((0.5, 0.75, 1)))
+        return "check", 0
+    needed = to_call / (pot + to_call)
+    if can_raise and equity > min(0.9, max(0.7, fair * 2.2)) and rng.random() < style["aggression"]:
+        return _raise_to(table, legal, 3 * table.current_bet)
+    if equity >= needed + 0.03 + style["call"]:
+        return "call", 0
+    # Une carte basse en face de tout le monde : bluffer ici se voit moins qu'ailleurs.
+    if can_raise and top <= 6 and rng.random() < style["bluff"] * 0.6:
         return _raise_to(table, legal, 3 * table.current_bet)
     return "fold", 0
 
@@ -341,6 +373,8 @@ def choose(table: Table, pid: str, rng=random, name: str | None = None) -> tuple
     style = style_of(name or table.players[pid].name)
     if table.VARIANT == "blind_bluff":
         kind, amount = _blind_bluff(table, pid, legal, style, rng)
+    elif table.VARIANT == "indian":
+        kind, amount = _indian(table, pid, legal, style, rng)
     elif table.VARIANT == "duo":
         kind, amount = _duo(table, pid, legal, style, rng)
     elif table.phase == "preflop":

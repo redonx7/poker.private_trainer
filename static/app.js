@@ -401,7 +401,7 @@ function showHome() {
     h("header", { class: "stack" },
       logo(),
       h("h1", {}, "Poker entre amis"),
-      h("p", { class: "muted" }, "Texas Hold'em, Blind Bluff et jeu en équipes (2 contre 2, 2v2v2, 2v2v2v2), avec des jetons fictifs.")),
+      h("p", { class: "muted" }, "Texas Hold'em, Blind Bluff, poker indien et jeu en équipes (2 contre 2, 2v2v2, 2v2v2v2), avec des jetons fictifs.")),
     h("div", { class: "stack" },
       avatarButton(showHome),
       ...identity.elements,
@@ -439,11 +439,15 @@ function showMessage(title, text, button, action) {
 
 let inviteBase = location.origin;
 
-const GAMES = { holdem: "Texas Hold'em", blind_bluff: "Blind Bluff", duo: "En équipes" };
+const GAMES = { holdem: "Texas Hold'em", blind_bluff: "Blind Bluff", duo: "En équipes", indian: "Poker indien" };
 // Le jeu en équipes de deux : 2, 3 ou 4 équipes (poker/duo.py).
 const TEAM_GAMES = { 2: "2 contre 2", 3: "2v2v2", 4: "2v2v2v2" };
+// Les cartes de chacun : une au poker indien, deux sinon (en équipes, chaque allié tient les siennes).
+const holeCards = (table) => (table?.variant === "indian" ? 1 : 2);
 const gameName = (settings) => (settings.game === "duo" ? TEAM_GAMES[settings.teams] ?? GAMES.duo : GAMES[settings.game]);
 const GAME_RULES = {
+  indian: "Une seule carte, sur ton front : tu vois celle de tous les autres, jamais la tienne. "
+    + "Un seul tour de mise, la plus haute carte gagne (l'As en tête). À la fin, chacun découvre sa carte. De 2 à 8 joueurs.",
   blind_bluff: "Deux cartes : une que tu es seul à voir, une que tous voient sauf toi. "
     + "Pas de cartes communes, un seul tour de mise. Une paire bat une carte haute. De 2 à 6 joueurs.",
   duo: "Des équipes de deux. Tu vois les cartes de ton allié et votre tapis est commun. Le tableau n'a que "
@@ -665,7 +669,7 @@ function scheduleDeals(table) {
       if (value && !deals.has(key)) faceUp.add(key);
     });
   }
-  const count = (p) => p.cards?.length || 2;
+  const count = (p) => p.cards?.length || holeCards(table);
   const rounds = [...Array(Math.max(2, ...order.map(count))).keys()];
   queue(rounds.flatMap((i) => order.filter((p) => i < count(p)).map((p) => cardKey(table.hand_no, p.pid, i))), DEAL_GAP);
 
@@ -1232,7 +1236,7 @@ function seat(player, spot, dealt) {
   const [x, y] = spot;
   const side = y < 20 ? "top" : y > 80 ? "bottom" : x < 50 ? "left" : "right";
   const playing = player.in_hand && !player.folded;
-  const cards = playing ? (player.cards || [null, null]).map((c, i) => dealt(c, player.pid, i)) : [];
+  const cards = playing ? (player.cards || Array(holeCards(state.table)).fill(null)).map((c, i) => dealt(c, player.pid, i)) : [];
   return [
     h("div", { class: `seat side-${side} ${seatClass(player)}`, style: `left:${x}%;top:${y}%`, "data-player": player.pid,
       onclick: () => showPlayer(player) },
@@ -1251,9 +1255,11 @@ function seat(player, spot, dealt) {
 function mySeat(me, dealt) {
   const { table } = state;
   const cards = me.cards && me.in_hand ? me.cards.map((c, i) => dealt(c, me.pid, i)) : [];
-  if (table.variant === "blind_bluff" && cards[1]?.classList.contains("down")) {
-    cards[1].classList.add("mine-front");
-    cards[1].setAttribute("aria-label", "Ta carte front : les autres la voient, pas toi");
+  // La carte front (la 2e en Blind Bluff, la seule au poker indien) : les autres la voient, pas toi.
+  const front = { blind_bluff: 1, indian: 0 }[table.variant];
+  if (front !== undefined && cards[front]?.classList.contains("down")) {
+    cards[front].classList.add("mine-front");
+    cards[front].setAttribute("aria-label", "Ta carte front : les autres la voient, pas toi");
   }
   const live = me.in_hand && !me.folded;
   const hand = live && table.my_hand && !showResult() && !settling ? table.my_hand : playerTag(me);
@@ -1295,11 +1301,16 @@ function bestCards() {
 const BLUFF_HINT_HANDS = 3;
 let bluffHintLast = null; // la dernière main de la visite où le rappel s'affiche
 
+const RULE_HINTS = {
+  blind_bluff: "Ta carte de gauche, toi seul la vois. Celle de droite, tout le monde la voit sauf toi.",
+  indian: "Ta carte, tout le monde la voit sauf toi. Regarde celles des autres : la plus haute gagne.",
+};
+
 function bluffHint(table) {
-  if (table.variant !== "blind_bluff" || state.spectator || table.phase !== "preflop") return null;
+  if (!RULE_HINTS[table.variant] || state.spectator || table.phase !== "preflop") return null;
   bluffHintLast ??= table.hand_no + BLUFF_HINT_HANDS - 1;
   if (table.hand_no > bluffHintLast) return null;
-  return h("p", { class: "rule-hint" }, "Ta carte de gauche, toi seul la vois. Celle de droite, tout le monde la voit sauf toi.");
+  return h("p", { class: "rule-hint" }, RULE_HINTS[table.variant]);
 }
 
 function showGame() {
@@ -1784,7 +1795,7 @@ function reviewSection() {
     return h("section", { class: "stack review" }, h("h2", {}, "Ta review"),
       h("p", { class: "muted" }, state.reviewing ? "Ta review se prépare…"
         : state.tournament ? "La review ne note pas encore les tournois."
-          : state.settings.game === "blind_bluff" ? "La review note seulement les parties de Texas Hold'em." : "Pas de review pour cette partie."));
+          : state.settings.game !== "holdem" ? "La review note seulement les parties de Texas Hold'em." : "Pas de review pour cette partie."));
   }
   const { counts } = review;
   const tally = [
@@ -2899,6 +2910,11 @@ const formatDate = (when) => new Date(when).toLocaleString("fr-FR", { weekday: "
 
 // « Ana », « Ana et Léo », « Ana, Léo et Zoé », puis « Ana, Léo et 4 autres ».
 function listing(names, most = 3) {
+  // Des équipes (« Ana et Léo ») : un « et » de plus les mélangerait, un point les sépare.
+  if (names.some((name) => name.includes(" et "))) {
+    if (names.length > most) return `${names.slice(0, most - 1).join(" · ")} · ${names.length - most + 1} autres`;
+    return names.join(" · ");
+  }
   if (names.length > most) return `${names.slice(0, most - 1).join(", ")} et ${names.length - most + 1} autres`;
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} et ${names.at(-1)}` : names.join("");
 }

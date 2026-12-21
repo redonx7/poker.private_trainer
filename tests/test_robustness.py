@@ -10,10 +10,10 @@ from poker.room import Room
 
 TYPES = ["action", "emote", "settings", "add_bot", "remove_bot", "team", "vote", "date", "advice", "sit", "back",
          "start", "rematch", "recharge", "end", "review_details", "frame", "inconnu", None, 3, [], {}]
-KEYS = ["action", "amount", "emote", "frame", "game", "mode", "stack", "turn_time", "rising", "level_time", "pid", "persona",
+KEYS = ["action", "amount", "emote", "frame", "game", "mode", "stack", "turn_time", "rising", "level_time", "teams", "pid", "persona",
         "when", "yes", "advice", "turn_id"]
 WEIRD = [None, 0, -1, 10**30, 1.5, float("nan"), True, "", "x" * 300, [], {}, ["clap"], {"a": 1}, "\u0000", "crown",
-         "raise", "fold", "holdem", "duo"]
+         "raise", "fold", "holdem", "duo", "indian", 3, 4, 5]
 
 
 class Socket:
@@ -47,7 +47,7 @@ async def bombard(game: str, playing: bool, mode: str = "free", challenge: str |
     room.close()
 
 
-@pytest.mark.parametrize("game", ["holdem", "blind_bluff", "duo"])
+@pytest.mark.parametrize("game", ["holdem", "blind_bluff", "duo", "indian"])
 @pytest.mark.parametrize("mode", ["free", "sng"])
 @pytest.mark.parametrize("playing", [False, True])
 def test_absurd_messages_are_refused_without_breaking_the_table(game, mode, playing):
